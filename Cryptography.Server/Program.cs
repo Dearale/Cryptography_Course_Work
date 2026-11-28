@@ -12,7 +12,7 @@ public class Program
 {
     public static async Task Main(string[] args)
     {
-        await using WebApplication app = await CreateAppAsync(args);
+        WebApplication app = await CreateAppAsync(args);
         await app.RunAsync();
     }
 
@@ -31,6 +31,7 @@ public class Program
         builder.Services.AddSingleton(options);
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<UserStore>();
+        builder.Services.AddSingleton<ContactStore>();
         builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
         builder.Services.Configure<PasswordHasherOptions>(hash => hash.IterationCount = options.PasswordIterations);
         builder.Services.AddAuthentication(BearerAuthenticationHandler.SchemeName)

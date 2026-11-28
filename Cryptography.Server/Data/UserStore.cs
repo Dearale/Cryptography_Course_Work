@@ -20,6 +20,8 @@ public class UserStore
         }.ToString();
     }
 
+    internal SqliteConnection CreateConnection() => new(connectionString);
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         await using SqliteConnection connection = new(connectionString);
@@ -40,6 +42,17 @@ public class UserStore
                 ExpiresAt INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS IX_Sessions_ExpiresAt ON Sessions(ExpiresAt);
+            CREATE TABLE IF NOT EXISTS Contacts (
+                Id TEXT NOT NULL PRIMARY KEY,
+                SenderId TEXT NOT NULL REFERENCES Users(Id) ON DELETE CASCADE,
+                RecipientId TEXT NOT NULL REFERENCES Users(Id) ON DELETE CASCADE,
+                Accepted INTEGER NOT NULL DEFAULT 0 CHECK (Accepted IN (0, 1)),
+                CHECK (SenderId <> RecipientId)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_Contacts_Pair
+                ON Contacts (min(SenderId, RecipientId), max(SenderId, RecipientId));
+            CREATE INDEX IF NOT EXISTS IX_Contacts_SenderId ON Contacts (SenderId);
+            CREATE INDEX IF NOT EXISTS IX_Contacts_RecipientId ON Contacts (RecipientId);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
