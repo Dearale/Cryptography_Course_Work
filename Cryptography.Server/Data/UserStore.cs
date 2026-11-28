@@ -53,6 +53,20 @@ public class UserStore
                 ON Contacts (min(SenderId, RecipientId), max(SenderId, RecipientId));
             CREATE INDEX IF NOT EXISTS IX_Contacts_SenderId ON Contacts (SenderId);
             CREATE INDEX IF NOT EXISTS IX_Contacts_RecipientId ON Contacts (RecipientId);
+            CREATE TABLE IF NOT EXISTS Rooms (
+                Id TEXT NOT NULL PRIMARY KEY,
+                ContactLinkId TEXT NOT NULL REFERENCES Contacts(Id) ON DELETE CASCADE,
+                Algorithm TEXT NOT NULL,
+                Mode TEXT NOT NULL,
+                Padding TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS IX_Rooms_ContactLinkId ON Rooms (ContactLinkId);
+            CREATE TABLE IF NOT EXISTS RoomConnections (
+                RoomId TEXT NOT NULL REFERENCES Rooms(Id) ON DELETE CASCADE,
+                TokenHash TEXT NOT NULL REFERENCES Sessions(TokenHash) ON DELETE CASCADE,
+                PRIMARY KEY (RoomId, TokenHash)
+            );
+            CREATE INDEX IF NOT EXISTS IX_RoomConnections_TokenHash ON RoomConnections (TokenHash);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
