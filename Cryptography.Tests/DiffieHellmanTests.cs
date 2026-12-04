@@ -43,6 +43,17 @@ public class DiffieHellmanTests
     }
 
     [Test]
+    [Description("Room key derived independently from the published shared secret with Node.js crypto.hkdfSync")]
+    public void RoomKeyMatchesIndependentReference()
+    {
+        DiffieHellman exchange = new(ReadBytes("privateKey"));
+        Guid exchangeId = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
+        byte[] expected = Convert.FromHexString("EB3BBB8354310DFC1090C4A19E38AD060CAD3F8E331BF7F6816BB0A4A9ABCD5D");
+
+        Assert.That(exchange.DeriveRoomKey(ReadBytes("peerPublicKey"), exchangeId), Is.EqualTo(expected));
+    }
+
+    [Test]
     public void GeneratedPeersAgree()
     {
         DiffieHellman alice = new DiffieHellman();

@@ -121,6 +121,180 @@ public class RoomsApiTests : ServerApiTests
         Assert.That(await ListRooms(alice), Is.Empty);
     }
 
+    [Test]
+    public async Task ParticipantsPublishAndDeriveTheSameRoomKey()
+    {
+        await Register();
+        await Register("Bob");
+        LoginResponse alice = await Login();
+        LoginResponse bob = await Login("Bob");
+        await ConfirmContact(alice, bob);
+        RoomResponse room = await CreateRoom(alice, bob.User.Id);
+        string path = $"api/rooms/{room.Id}/key-exchange";
+        await JoinRoom(room.Id, alice);
+        await JoinRoom(room.Id, bob);
+
+        Guid[] exchangeIds = await Task.WhenAll(StartKeyExchange(path, alice), StartKeyExchange(path, bob));
+        Guid exchangeId = exchangeIds[0];
+        Assert.That(exchangeIds[1], Is.EqualTo(exchangeId));
+        Assert.That(await StartKeyExchange(path, alice), Is.EqualTo(exchangeId));
+        string exchange = $"{path}/{exchangeId}";
+        DiffieHellman aliceDh = new();
+        DiffieHellman bobDh = new();
+        byte[] alicePublicKey = aliceDh.GetPublicKey();
+        byte[] bobPublicKey = bobDh.GetPublicKey();
+
+        Assert.That(await GetPeerKey(exchange, alice), Is.Null);
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.NoContent, KeyContent(alicePublicKey));
+        Assert.That(await GetPeerKey(exchange, bob), Is.EqualTo(alicePublicKey));
+        Assert.That(await GetPeerKey(exchange, alice), Is.Null);
+        await ExpectStatus(HttpMethod.Put, exchange, bob, HttpStatusCode.Conflict, KeyContent(alicePublicKey));
+        await ExpectStatus(HttpMethod.Put, exchange, bob, HttpStatusCode.NoContent, KeyContent(bobPublicKey));
+        await ExpectStatus(HttpMethod.Put, exchange, bob, HttpStatusCode.NoContent, KeyContent(bobPublicKey));
+        await ExpectStatus(HttpMethod.Put, exchange, bob, HttpStatusCode.Conflict, KeyContent(new DiffieHellman().GetPublicKey()));
+
+        byte[] alicePeerKey = (await GetPeerKey(exchange, alice))!;
+        byte[] bobPeerKey = (await GetPeerKey(exchange, bob))!;
+        Assert.That(alicePeerKey, Is.EqualTo(bobPublicKey));
+        Assert.That(bobPeerKey, Is.EqualTo(alicePublicKey));
+        Assert.That(aliceDh.DeriveRoomKey(alicePeerKey, exchangeId), Is.EqualTo(bobDh.DeriveRoomKey(bobPeerKey, exchangeId)));
+    }
+
+    [Test]
+    public async Task ExchangeBindsOnlyOneConnectedSessionPerParticipant()
+    {
+        await Register();
+        await Register("Bob");
+        await Register("Charlie");
+        LoginResponse alice = await Login();
+        LoginResponse aliceOtherSession = await Login();
+        LoginResponse bob = await Login("Bob");
+        LoginResponse outsider = await Login("Charlie");
+        await ConfirmContact(alice, bob);
+        RoomResponse room = await CreateRoom(alice, bob.User.Id);
+        RoomResponse otherRoom = await CreateRoom(alice, bob.User.Id);
+        string path = $"api/rooms/{room.Id}/key-exchange";
+
+        await ExpectStatus(HttpMethod.Post, path, null, HttpStatusCode.Unauthorized);
+        await ExpectStatus(HttpMethod.Post, path, alice, HttpStatusCode.NotFound);
+        await JoinRoom(room.Id, alice);
+        await JoinRoom(room.Id, aliceOtherSession);
+        await JoinRoom(room.Id, bob);
+        Guid exchangeId = await StartKeyExchange(path, alice);
+        string exchange = $"{path}/{exchangeId}";
+        await ExpectStatus(HttpMethod.Post, path, aliceOtherSession, HttpStatusCode.Conflict);
+        await ExpectStatus(HttpMethod.Post, path, outsider, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Get, exchange, bob, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Get, exchange, aliceOtherSession, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Get, exchange, outsider, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Get, $"api/rooms/{otherRoom.Id}/key-exchange/{exchangeId}", alice, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Put, exchange, aliceOtherSession, HttpStatusCode.NotFound,
+            KeyContent(new DiffieHellman().GetPublicKey()));
+        Assert.That(await StartKeyExchange(path, bob), Is.EqualTo(exchangeId));
+    }
+
+    [TestCase("leave")]
+    [TestCase("logout")]
+    [TestCase("expiry")]
+    [TestCase("close")]
+    [TestCase("remove")]
+    public async Task EndingAParticipantConnectionInvalidatesExchange(string action)
+    {
+        await Register();
+        await Register("Bob");
+        LoginResponse alice = await Login();
+        Clock.UtcNow = Clock.UtcNow.AddMinutes(10);
+        LoginResponse bob = await Login("Bob");
+        await ConfirmContact(alice, bob);
+        RoomResponse room = await CreateRoom(alice, bob.User.Id);
+        await JoinRoom(room.Id, alice);
+        await JoinRoom(room.Id, bob);
+        string roomPath = $"api/rooms/{room.Id}";
+        string path = roomPath + "/key-exchange";
+        Guid exchangeId = await StartKeyExchange(path, alice);
+        string exchange = $"{path}/{exchangeId}";
+        Assert.That(await StartKeyExchange(path, bob), Is.EqualTo(exchangeId));
+        byte[] publicKey = new DiffieHellman().GetPublicKey();
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.NoContent, KeyContent(publicKey));
+
+        if (action == "expiry")
+        {
+            Clock.UtcNow = alice.ExpiresAt;
+        }
+        else
+        {
+            (HttpMethod method, string endpoint) = action switch
+            {
+                "leave" => (HttpMethod.Delete, roomPath + "/connection"),
+                "logout" => (HttpMethod.Post, "api/auth/logout"),
+                "close" => (HttpMethod.Delete, roomPath),
+                "remove" => (HttpMethod.Delete, $"api/contacts/{bob.User.Id}"),
+                _ => throw new ArgumentOutOfRangeException(nameof(action))
+            };
+            await ExpectStatus(method, endpoint, alice, HttpStatusCode.NoContent);
+        }
+
+        await ExpectStatus(HttpMethod.Get, exchange, bob, HttpStatusCode.NotFound);
+        if (action is "close" or "remove")
+        {
+            await ExpectStatus(HttpMethod.Post, path, bob, HttpStatusCode.NotFound);
+            return;
+        }
+
+        Guid nextExchangeId = await StartKeyExchange(path, bob);
+        Assert.That(nextExchangeId, Is.Not.EqualTo(exchangeId));
+        if (action is "expiry" or "logout")
+            alice = await Login();
+        await JoinRoom(room.Id, alice);
+        Assert.That(await StartKeyExchange(path, alice), Is.EqualTo(nextExchangeId));
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.NotFound, KeyContent(publicKey));
+        Assert.That(await GetPeerKey($"{path}/{nextExchangeId}", bob), Is.Null);
+    }
+
+    [Test]
+    public async Task RejectsInvalidKeysWithoutCompletingPublication()
+    {
+        await Register();
+        await Register("Bob");
+        LoginResponse alice = await Login();
+        LoginResponse bob = await Login("Bob");
+        await ConfirmContact(alice, bob);
+        RoomResponse room = await CreateRoom(alice, bob.User.Id);
+        await JoinRoom(room.Id, alice);
+        await JoinRoom(room.Id, bob);
+        string path = $"api/rooms/{room.Id}/key-exchange";
+        Guid exchangeId = await StartKeyExchange(path, alice);
+        Assert.That(await StartKeyExchange(path, bob), Is.EqualTo(exchangeId));
+        string exchange = $"{path}/{exchangeId}";
+
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.BadRequest, KeyContent(new byte[383]));
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.BadRequest, KeyContent(new byte[384]));
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.BadRequest, KeyContent(new byte[385]));
+        Assert.That(await GetPeerKey(exchange, bob), Is.Null);
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.NoContent, KeyContent(new DiffieHellman().GetPublicKey()));
+    }
+
+    private Task JoinRoom(Guid roomId, LoginResponse session) =>
+        ExpectStatus(HttpMethod.Put, $"api/rooms/{roomId}/connection", session, HttpStatusCode.NoContent);
+
+    private async Task<Guid> StartKeyExchange(string path, LoginResponse session)
+    {
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Post, path, session);
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+        RoomKeyExchangeResponse exchange = (await response.Content.ReadFromJsonAsync<RoomKeyExchangeResponse>())!;
+        Assert.That(exchange.Id, Is.Not.EqualTo(Guid.Empty));
+        return exchange.Id;
+    }
+
+    private async Task<byte[]?> GetPeerKey(string path, LoginResponse session)
+    {
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Get, path, session);
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+        return (await response.Content.ReadFromJsonAsync<RoomKeyExchangeResponse>())!.PeerPublicKey;
+    }
+
+    private static JsonContent KeyContent(byte[] key) => JsonContent.Create(new PublishRoomKeyRequest { PublicKey = key });
+
     private async Task ConfirmContact(LoginResponse sender, LoginResponse recipient)
     {
         ContactRequestResponse request = await Invite(sender, recipient.User.Login);

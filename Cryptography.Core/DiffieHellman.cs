@@ -46,16 +46,11 @@ public class DiffieHellman
 
     public byte[] GetPublicKey() => (byte[])publicKey.Clone();
 
+    public static void ValidatePublicKey(byte[] peerPublicKey) => ReadPublicKey(peerPublicKey);
+
     public byte[] GetSharedSecret(byte[] peerPublicKey)
     {
-        ArgumentNullException.ThrowIfNull(peerPublicKey);
-        if (peerPublicKey.Length != PublicKeySize)
-            throw new ArgumentException($"Открытый ключ должен содержать {PublicKeySize} байт", nameof(peerPublicKey));
-
-        BigInteger peerKey = new BigInteger(peerPublicKey, isUnsigned: true, isBigEndian: true);
-        if (peerKey < 2 || peerKey > mod - 2 || BigInteger.ModPow(peerKey, order, mod) != 1)
-            throw new CryptographicException("Открытый ключ не принадлежит подгруппе ffdhe3072");
-
+        BigInteger peerKey = ReadPublicKey(peerPublicKey);
         return ToBytes(BigInteger.ModPow(peerKey, privateKey, mod));
     }
 
@@ -76,6 +71,22 @@ public class DiffieHellman
         {
             CryptographicOperations.ZeroMemory(secret);
         }
+    }
+
+    public byte[] DeriveRoomKey(byte[] peerPublicKey, Guid exchangeId) =>
+        DeriveSessionKey(peerPublicKey, salt: exchangeId.ToByteArray(bigEndian: true), info: "Cryptography.CourseWork.RoomKey.v1"u8);
+
+    private static BigInteger ReadPublicKey(byte[] peerPublicKey)
+    {
+        ArgumentNullException.ThrowIfNull(peerPublicKey);
+        if (peerPublicKey.Length != PublicKeySize)
+            throw new ArgumentException($"Открытый ключ должен содержать {PublicKeySize} байт", nameof(peerPublicKey));
+
+        BigInteger peerKey = new BigInteger(peerPublicKey, isUnsigned: true, isBigEndian: true);
+        if (peerKey < 2 || peerKey > mod - 2 || BigInteger.ModPow(peerKey, order, mod) != 1)
+            throw new CryptographicException("Открытый ключ не принадлежит подгруппе ffdhe3072");
+
+        return peerKey;
     }
 
     private static BigInteger CreatePrivateKey()

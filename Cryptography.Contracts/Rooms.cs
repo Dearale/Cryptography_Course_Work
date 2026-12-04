@@ -33,3 +33,12 @@ public class CreateRoomRequest
 }
 
 public record RoomResponse(Guid Id, Guid ContactId, RoomCipherSettings Settings, bool IsJoined, bool IsContactJoined);
+
+public class PublishRoomKeyRequest
+{
+    [Required]
+    [Length(DiffieHellman.PublicKeySize, DiffieHellman.PublicKeySize)]
+    public required byte[] PublicKey { get; init; }
+}
+
+public record RoomKeyExchangeResponse(Guid Id, byte[]? PeerPublicKey);

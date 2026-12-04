@@ -67,6 +67,16 @@ public class UserStore
                 PRIMARY KEY (RoomId, TokenHash)
             );
             CREATE INDEX IF NOT EXISTS IX_RoomConnections_TokenHash ON RoomConnections (TokenHash);
+            CREATE TABLE IF NOT EXISTS RoomKeyExchanges (
+                Id TEXT NOT NULL PRIMARY KEY,
+                RoomId TEXT NOT NULL UNIQUE,
+                FirstTokenHash TEXT NOT NULL,
+                SecondTokenHash TEXT,
+                FirstPublicKey BLOB,
+                SecondPublicKey BLOB,
+                FOREIGN KEY (RoomId, FirstTokenHash) REFERENCES RoomConnections (RoomId, TokenHash) ON DELETE CASCADE,
+                FOREIGN KEY (RoomId, SecondTokenHash) REFERENCES RoomConnections (RoomId, TokenHash) ON DELETE CASCADE
+            );
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
