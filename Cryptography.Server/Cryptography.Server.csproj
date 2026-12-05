@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Cryptography.Contracts\Cryptography.Contracts.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
+    <PackageReference Include="NATS.Client.JetStream" Version="3.4.0" />
   </ItemGroup>
 </Project>

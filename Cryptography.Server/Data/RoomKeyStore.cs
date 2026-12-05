@@ -18,6 +18,7 @@ public class RoomKeyStore(UserStore users)
     {
         await using SqliteConnection connection = users.CreateConnection();
         await connection.OpenAsync(cancellationToken);
+
         using SqliteTransaction transaction = connection.BeginTransaction(deferred: false);
         await using SqliteCommand command = CreateCommand(connection, roomId, tokenHash, now);
         command.Transaction = transaction;
@@ -84,6 +85,22 @@ public class RoomKeyStore(UserStore users)
         command.Parameters.Add("$publicKey", SqliteType.Blob).Value = publicKey;
 
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task<bool?> FindReadySlotAsync(Guid roomId, Guid exchangeId, string tokenHash, long now,
+        CancellationToken cancellationToken)
+    {
+        await using SqliteConnection connection = users.CreateConnection();
+        await connection.OpenAsync(cancellationToken);
+
+        await using SqliteCommand command = CreateCommand(connection, roomId, tokenHash, now);
+        command.CommandText = $"""
+            SELECT FirstTokenHash = $tokenHash FROM RoomKeyExchanges
+            WHERE {ActiveExchange} AND FirstPublicKey IS NOT NULL AND SecondPublicKey IS NOT NULL;
+            """;
+        command.Parameters.AddWithValue("$exchangeId", exchangeId.ToString());
+
+        return await command.ExecuteScalarAsync(cancellationToken) is long isFirst ? isFirst != 0 : null;
     }
 
     private static SqliteCommand CreateCommand(SqliteConnection connection, Guid roomId, string tokenHash, long now)

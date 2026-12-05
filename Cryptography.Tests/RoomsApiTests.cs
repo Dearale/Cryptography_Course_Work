@@ -3,6 +3,9 @@ using System.Net.Http.Json;
 using System.Text;
 using Cryptography.Contracts;
 using Cryptography.Core;
+using NATS.Client.Core;
+using NATS.Client.JetStream;
+using NATS.Client.JetStream.Models;
 
 namespace Cryptography.Tests;
 
@@ -272,6 +275,128 @@ public class RoomsApiTests : ServerApiTests
         await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.BadRequest, KeyContent(new byte[385]));
         Assert.That(await GetPeerKey(exchange, bob), Is.Null);
         await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.NoContent, KeyContent(new DiffieHellman().GetPublicKey()));
+    }
+
+    [Test]
+    public async Task FragmentsRequireCompletedExchangeAndItsSelectedSessions()
+    {
+        (RoomResponse room, LoginResponse alice, LoginResponse bob, Guid exchangeId) = await CreateFragmentExchange();
+        string exchange = $"api/rooms/{room.Id}/key-exchange/{exchangeId}";
+        string fragments = exchange + "/fragments";
+        LoginResponse secondAliceSession = await Login();
+        await JoinRoom(room.Id, secondAliceSession);
+        CiphertextFragment fragment = Fragment(Guid.NewGuid(), 0, [1, 2, 3]);
+
+        await ExpectStatus(HttpMethod.Post, fragments, null, HttpStatusCode.Unauthorized, JsonContent.Create(fragment));
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.NotFound, JsonContent.Create(fragment));
+        await ExpectStatus(HttpMethod.Post, fragments + "/receive", bob, HttpStatusCode.NotFound);
+        await PublishExchangeKeys(exchange, alice, bob);
+        await ExpectStatus(HttpMethod.Post, fragments, secondAliceSession, HttpStatusCode.NotFound, JsonContent.Create(fragment));
+        await ExpectStatus(HttpMethod.Post, fragments + "/receive", secondAliceSession, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.BadRequest, JsonContent.Create(Fragment(Guid.Empty, 0, [1])));
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.BadRequest, JsonContent.Create(Fragment(Guid.NewGuid(), 2, [1])));
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.BadRequest,
+            JsonContent.Create(Fragment(Guid.NewGuid(), 0, new byte[CiphertextFragment.MaxBytes + 1])));
+    }
+
+    [Test]
+    [Category("Broker")]
+    public async Task BrokerDeliversFragmentsOnlyToRecipientAndRemovesThemAfterDelivery()
+    {
+        RequireBroker();
+        (RoomResponse room, LoginResponse alice, LoginResponse bob, Guid exchangeId) = await CreateFragmentExchange();
+        string exchange = $"api/rooms/{room.Id}/key-exchange/{exchangeId}";
+        string fragments = exchange + "/fragments";
+        string receive = fragments + "/receive";
+        await PublishExchangeKeys(exchange, alice, bob);
+
+        Guid messageId = Guid.NewGuid();
+        byte[] firstPayload = new byte[CiphertextFragment.MaxBytes];
+        firstPayload[0] = 0xff;
+        firstPayload[^1] = 0x80;
+        CiphertextFragment first = Fragment(messageId, 0, firstPayload);
+        CiphertextFragment last = Fragment(messageId, 1, [0x00, 0xfe, 0x03]);
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.Accepted, JsonContent.Create(first));
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.Accepted, JsonContent.Create(first));
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.Accepted, JsonContent.Create(last));
+
+        string url = Environment.GetEnvironmentVariable("Broker__Url") ?? "nats://127.0.0.1:4222";
+        await using NatsConnection brokerConnection = new(NatsOpts.Default with { Url = url });
+        NatsJSContext jetStream = new(brokerConnection);
+        StreamInfoRequest filter = new() { SubjectsFilter = $"course.ciphertext.{exchangeId:N}.>" };
+        INatsJSStream stream = await jetStream.GetStreamAsync("COURSE_CIPHERTEXT", filter);
+        Assert.That(stream.Info.State.Subjects?.Values.Single(), Is.EqualTo(2));
+
+        await ExpectStatus(HttpMethod.Post, receive, alice, HttpStatusCode.NoContent);
+        await AssertFragment(receive, bob, first);
+        await AssertFragment(receive, bob, last);
+        await ExpectStatus(HttpMethod.Post, receive, bob, HttpStatusCode.NoContent);
+        stream = await jetStream.GetStreamAsync("COURSE_CIPHERTEXT", filter);
+        Assert.That(stream.Info.State.Subjects?.Count ?? 0, Is.Zero);
+    }
+
+    [Test]
+    [Category("Broker")]
+    public async Task FragmentsFromEndedExchangeCannotReachNewExchange()
+    {
+        RequireBroker();
+        (RoomResponse room, LoginResponse alice, LoginResponse bob, Guid exchangeId) = await CreateFragmentExchange();
+        string path = $"api/rooms/{room.Id}/key-exchange";
+        string oldExchange = $"{path}/{exchangeId}";
+        await PublishExchangeKeys(oldExchange, alice, bob);
+        CiphertextFragment fragment = Fragment(Guid.NewGuid(), 0, [1, 2, 3]);
+        await ExpectStatus(HttpMethod.Post, oldExchange + "/fragments", alice, HttpStatusCode.Accepted, JsonContent.Create(fragment));
+        await ExpectStatus(HttpMethod.Delete, $"api/rooms/{room.Id}/connection", bob, HttpStatusCode.NoContent);
+        await JoinRoom(room.Id, bob);
+
+        Guid next = await StartKeyExchange(path, alice);
+        Assert.That(await StartKeyExchange(path, bob), Is.EqualTo(next));
+        string newExchange = $"{path}/{next}";
+        await PublishExchangeKeys(newExchange, alice, bob);
+        await ExpectStatus(HttpMethod.Post, oldExchange + "/fragments/receive", bob, HttpStatusCode.NotFound);
+        await ExpectStatus(HttpMethod.Post, newExchange + "/fragments/receive", bob, HttpStatusCode.NoContent);
+    }
+
+    private async Task<(RoomResponse Room, LoginResponse Alice, LoginResponse Bob, Guid ExchangeId)> CreateFragmentExchange()
+    {
+        await Register();
+        await Register("Bob");
+        LoginResponse alice = await Login();
+        LoginResponse bob = await Login("Bob");
+        await ConfirmContact(alice, bob);
+        RoomResponse room = await CreateRoom(alice, bob.User.Id);
+        await JoinRoom(room.Id, alice);
+        await JoinRoom(room.Id, bob);
+        string path = $"api/rooms/{room.Id}/key-exchange";
+        Guid exchangeId = await StartKeyExchange(path, alice);
+        Assert.That(await StartKeyExchange(path, bob), Is.EqualTo(exchangeId));
+        return (room, alice, bob, exchangeId);
+    }
+
+    private async Task PublishExchangeKeys(string exchange, LoginResponse alice, LoginResponse bob)
+    {
+        await ExpectStatus(HttpMethod.Put, exchange, alice, HttpStatusCode.NoContent, KeyContent(new DiffieHellman().GetPublicKey()));
+        await ExpectStatus(HttpMethod.Put, exchange, bob, HttpStatusCode.NoContent, KeyContent(new DiffieHellman().GetPublicKey()));
+    }
+
+    private async Task AssertFragment(string path, LoginResponse recipient, CiphertextFragment expected)
+    {
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Post, path, recipient);
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+        CiphertextFragment fragment = (await response.Content.ReadFromJsonAsync<CiphertextFragment>())!;
+        Assert.That(fragment.MessageId, Is.EqualTo(expected.MessageId));
+        Assert.That(fragment.Index, Is.EqualTo(expected.Index));
+        Assert.That(fragment.FragmentCount, Is.EqualTo(expected.FragmentCount));
+        Assert.That(fragment.Ciphertext, Is.EqualTo(expected.Ciphertext));
+    }
+
+    private static CiphertextFragment Fragment(Guid messageId, int index, byte[] ciphertext) =>
+        new() { MessageId = messageId, Index = index, FragmentCount = 2, Ciphertext = ciphertext };
+
+    private static void RequireBroker()
+    {
+        if (Environment.GetEnvironmentVariable("COURSE_TEST_NATS") != "1")
+            Assert.Ignore("Start docker compose up -d nats and set COURSE_TEST_NATS=1.");
     }
 
     private Task JoinRoom(Guid roomId, LoginResponse session) =>

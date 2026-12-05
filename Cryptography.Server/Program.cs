@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Threading.RateLimiting;
 using Cryptography.Server.Authentication;
 using Cryptography.Server.Data;
+using Cryptography.Server.Messaging;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -34,6 +35,7 @@ public class Program
         builder.Services.AddSingleton<ContactStore>();
         builder.Services.AddSingleton<RoomStore>();
         builder.Services.AddSingleton<RoomKeyStore>();
+        builder.Services.AddSingleton<CiphertextBroker>();
         builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
         builder.Services.Configure<PasswordHasherOptions>(hash => hash.IterationCount = options.PasswordIterations);
         builder.Services.AddAuthentication(BearerAuthenticationHandler.SchemeName)
