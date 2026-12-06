@@ -32,6 +32,7 @@ public class CiphertextBroker : IAsyncDisposable
         NatsJSPubOpts options = new() { MsgId = $"{subject}.{fragment.MessageId:N}.{fragment.Index}", ExpectedStream = StreamName };
         PubAckResponse ack = await jetStream.PublishAsync(subject, body, NatsRawSerializer<byte[]>.Default, opts: options,
             cancellationToken: cancellationToken);
+
         if (!ack.Duplicate || ack.Error != null)
             ack.EnsureSuccess();
     }

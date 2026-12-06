@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="Cryptography.Client/Cryptography.Client.csproj" />
   <Project Path="Cryptography.Contracts/Cryptography.Contracts.csproj" />
   <Project Path="Cryptography.Core/Cryptography.Core.csproj" />
   <Project Path="Cryptography.Server/Cryptography.Server.csproj" />
