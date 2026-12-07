@@ -1,40 +1,51 @@
 <UserControl x:Class="Cryptography.Client.ContactsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:contracts="clr-namespace:Cryptography.Contracts;assembly=Cryptography.Contracts">
     <StackPanel>
         <DockPanel Margin="0,4,0,20">
             <Button x:Name="LogoutButton" DockPanel.Dock="Right" Content="Выйти" Click="Logout" VerticalAlignment="Center" />
             <StackPanel Margin="0,0,12,0">
-                <TextBlock Text="Контакты" FontSize="32" FontWeight="SemiBold" />
+                <TextBlock Text="Контакты и комнаты" FontSize="32" FontWeight="SemiBold" />
                 <TextBlock x:Name="AccountLogin" Foreground="#4D636A" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" />
             </StackPanel>
         </DockPanel>
 
-        <Label Content="Поиск по логину" Target="{Binding ElementName=SearchLogin}" Padding="0" Margin="0,0,0,6" />
-        <DockPanel>
-            <Button x:Name="SearchButton" DockPanel.Dock="Right" Content="Найти" Click="Search" MinHeight="36"
-                    Margin="8,0,0,0" Style="{StaticResource AccentButtonStyle}" />
-            <TextBox x:Name="SearchLogin" MinHeight="36" VerticalContentAlignment="Center" KeyDown="SearchKeyDown" />
-        </DockPanel>
-
-        <Border x:Name="SearchResult" Visibility="Collapsed" Background="#EEF3F4" CornerRadius="8"
-                Padding="12,8" Margin="0,8,0,0">
+        <StackPanel>
+            <StackPanel.Style>
+                <Style TargetType="StackPanel">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsSelected, ElementName=RoomsTab}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </StackPanel.Style>
+            <Label Content="Поиск по логину" Target="{Binding ElementName=SearchLogin}" Padding="0" Margin="0,0,0,6" />
             <DockPanel>
-                <Button x:Name="SendRequestButton" DockPanel.Dock="Right" Content="Отправить заявку" Click="SendRequest"
-                        VerticalAlignment="Center" Margin="8,0,0,0" />
-                <StackPanel VerticalAlignment="Center">
-                    <TextBlock x:Name="FoundLogin" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="FoundState" Foreground="#4D636A" FontSize="12" TextWrapping="Wrap" />
-                </StackPanel>
+                <Button x:Name="SearchButton" DockPanel.Dock="Right" Content="Найти" Click="Search" MinHeight="36"
+                        Margin="8,0,0,0" Style="{StaticResource AccentButtonStyle}" />
+                <TextBox x:Name="SearchLogin" MinHeight="36" VerticalContentAlignment="Center" KeyDown="SearchKeyDown" />
             </DockPanel>
-        </Border>
+            <Border x:Name="SearchResult" Visibility="Collapsed" Background="#EEF3F4" CornerRadius="8"
+                    Padding="12,8" Margin="0,8,0,0">
+                <DockPanel>
+                    <Button x:Name="SendRequestButton" DockPanel.Dock="Right" Content="Отправить заявку" Click="SendRequest"
+                            VerticalAlignment="Center" Margin="8,0,0,0" />
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="FoundLogin" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="FoundState" Foreground="#4D636A" FontSize="12" TextWrapping="Wrap" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
 
         <TextBlock x:Name="StatusText" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,12,0,0"
                    AutomationProperties.LiveSetting="Polite" />
 
         <Button x:Name="RefreshButton" Content="Обновить списки" Click="Refresh" HorizontalAlignment="Right" Margin="0,16,0,8" />
 
-        <TabControl x:Name="ContactTabs">
+        <TabControl x:Name="ContactTabs" SelectionChanged="SelectTab">
             <TabItem Header="Контакты">
                 <StackPanel Margin="0,8,0,0">
                     <TextBlock x:Name="EmptyContacts" Text="Контактов пока нет." Visibility="Collapsed" Foreground="#4D636A" Margin="8" />
@@ -42,7 +53,10 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="Удалить" Click="AskRemove" Margin="8,0,0,0" />
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                        <Button Content="Создать комнату" Click="AskCreateRoom" Margin="0,0,6,0" />
+                                        <Button Content="Удалить" Click="AskRemove" />
+                                    </StackPanel>
                                     <TextBlock Text="{Binding Login}" ToolTip="{Binding Login}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                             </DataTemplate>
@@ -87,6 +101,55 @@
                                 <DockPanel>
                                     <TextBlock DockPanel.Dock="Right" Text="Ожидает ответа" Foreground="#4D636A" Margin="8,0,0,0" />
                                     <TextBlock Text="{Binding User.Login}" ToolTip="{Binding User.Login}" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </StackPanel>
+            </TabItem>
+            <TabItem x:Name="RoomsTab" Header="Комнаты">
+                <StackPanel Margin="0,8,0,0">
+                    <Border x:Name="RoomForm" Visibility="Collapsed" Background="#EEF3F4" Padding="12" Margin="0,0,0,8" CornerRadius="8">
+                        <StackPanel>
+                            <TextBlock x:Name="RoomFormTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <UniformGrid Columns="3" Margin="0,8,0,0">
+                                <StackPanel Margin="0,0,8,0">
+                                    <Label Content="Алгоритм" Target="{Binding ElementName=AlgorithmInput}" Padding="0,0,0,4" />
+                                    <ComboBox x:Name="AlgorithmInput" SelectedValuePath="Tag" SelectedIndex="0">
+                                        <ComboBoxItem Content="MAGENTA" Tag="{x:Static contracts:CipherAlgorithm.Magenta}" />
+                                        <ComboBoxItem Content="RC6" Tag="{x:Static contracts:CipherAlgorithm.Rc6}" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,8,0">
+                                    <Label Content="Режим" Target="{Binding ElementName=ModeInput}" Padding="0,0,0,4" />
+                                    <ComboBox x:Name="ModeInput" />
+                                </StackPanel>
+                                <StackPanel>
+                                    <Label Content="Дополнение" Target="{Binding ElementName=PaddingInput}" Padding="0,0,0,4" />
+                                    <ComboBox x:Name="PaddingInput" />
+                                </StackPanel>
+                            </UniformGrid>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                                <Button x:Name="CancelCreateRoomButton" Content="Отмена" Click="CancelCreateRoom" Margin="0,0,8,0" />
+                                <Button x:Name="CreateRoomButton" Content="Создать" Click="CreateRoom" Style="{StaticResource AccentButtonStyle}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="EmptyRooms" Text="Комнат пока нет." Visibility="Collapsed" Foreground="#4D636A" Margin="8" />
+                    <ListBox x:Name="RoomList" Visibility="Collapsed" MaxHeight="272" HorizontalContentAlignment="Stretch"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="0,4">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                        <Button Content="{Binding ConnectionAction}" Click="ToggleRoomConnection" Margin="0,0,6,0" />
+                                        <Button Content="Закрыть" Click="CloseRoom" />
+                                    </StackPanel>
+                                    <StackPanel ToolTip="{Binding Room.Id}">
+                                        <TextBlock Text="{Binding Login}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Summary}" Foreground="#4D636A" FontSize="12" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding ConnectionState}" Foreground="#4D636A" FontSize="12" TextWrapping="Wrap" />
+                                    </StackPanel>
                                 </DockPanel>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

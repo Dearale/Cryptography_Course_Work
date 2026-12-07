@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Cryptography.Contracts;
+using Cryptography.Core;
 
 namespace Cryptography.Client;
 
@@ -28,9 +29,19 @@ public partial class ContactsView : UserControl
         InitializeComponent();
         AccountLogin.Text = user.Login;
         SearchLogin.TextChanged += (_, _) => SetSearchResult(null);
+        ModeInput.ItemsSource = Enum.GetValues<CipherMode>();
+        ModeInput.SelectedItem = CipherMode.CTR;
+        PaddingInput.ItemsSource = Enum.GetValues<PaddingMode>();
+        PaddingInput.SelectedItem = PaddingMode.PKCS7;
     }
 
-    public Task RefreshAsync() => RunAsync(LoadListsAsync);
+    public Task RefreshAsync() => RunAsync(async () =>
+    {
+        await LoadListsAsync();
+        if (RoomsTab.IsSelected)
+            await LoadRoomsAsync();
+        StatusText.Visibility = Visibility.Collapsed;
+    });
 
     private async void Refresh(object sender, RoutedEventArgs e) => await RefreshAsync();
 
@@ -124,7 +135,6 @@ public partial class ContactsView : UserControl
         SetList(OutgoingList, EmptyOutgoing, lists.OutgoingRequests);
         ClearRemoval();
         SetSearchResult(foundUser);
-        StatusText.Visibility = Visibility.Collapsed;
     }
 
     private static void SetList(ListBox list, TextBlock empty, IList items)
@@ -155,12 +165,12 @@ public partial class ContactsView : UserControl
         SendRequestButton.Visibility = state.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private Task ChangeAsync(Func<Task> change, string message) => RunAsync(async () =>
+    private Task ChangeAsync(Func<Task> change, string message, Func<Task>? reload = null) => RunAsync(async () =>
     {
         await change();
         try
         {
-            await LoadListsAsync();
+            await (reload ?? LoadListsAsync)();
             ShowStatus(message, Brushes.DarkGreen);
         }
         catch (Exception exception) when (RequestErrors.IsExpected(exception) &&
@@ -190,7 +200,7 @@ public partial class ContactsView : UserControl
         catch (Exception exception) when (RequestErrors.IsExpected(exception))
         {
             if (!cancellationToken.IsCancellationRequested)
-                ShowStatus(ContactErrorMessage(exception), Brushes.Firebrick);
+                ShowStatus(ActionErrorMessage(exception), Brushes.Firebrick);
         }
         finally
         {
@@ -205,9 +215,11 @@ public partial class ContactsView : UserControl
         StatusText.Visibility = Visibility.Visible;
     }
 
-    private static string ContactErrorMessage(Exception exception) => exception switch
+    private string ActionErrorMessage(Exception exception) => exception switch
     {
         HttpRequestException { StatusCode: HttpStatusCode.Conflict } => "Контакт или заявка уже существует. Обновите списки.",
+        HttpRequestException { StatusCode: HttpStatusCode.NotFound } when RoomsTab.IsSelected =>
+            "Комната или контакт больше недоступны. Обновите списки.",
         HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "Контакт или заявка больше недоступны. Обновите списки.",
         _ => RequestErrors.Message(exception)
     };

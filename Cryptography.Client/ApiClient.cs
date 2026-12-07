@@ -61,21 +61,40 @@ public class ApiClient(HttpClient http) : IDisposable
     }
 
     public Task SendContactRequestAsync(ContactTarget target, CancellationToken cancellationToken) =>
-        ChangeContactAsync(HttpMethod.Post, "api/contacts/requests", cancellationToken, target);
+        ChangeAsync(HttpMethod.Post, "api/contacts/requests", cancellationToken, target);
 
     public Task AcceptContactAsync(Guid requestId, CancellationToken cancellationToken) =>
-        ChangeContactAsync(HttpMethod.Post, $"api/contacts/requests/{requestId}/accept", cancellationToken);
+        ChangeAsync(HttpMethod.Post, $"api/contacts/requests/{requestId}/accept", cancellationToken);
 
     public Task RejectContactAsync(Guid requestId, CancellationToken cancellationToken) =>
-        ChangeContactAsync(HttpMethod.Delete, $"api/contacts/requests/{requestId}", cancellationToken);
+        ChangeAsync(HttpMethod.Delete, $"api/contacts/requests/{requestId}", cancellationToken);
 
     public Task RemoveContactAsync(Guid contactId, CancellationToken cancellationToken) =>
-        ChangeContactAsync(HttpMethod.Delete, $"api/contacts/{contactId}", cancellationToken);
+        ChangeAsync(HttpMethod.Delete, $"api/contacts/{contactId}", cancellationToken);
 
-    private async Task ChangeContactAsync(HttpMethod method, string path, CancellationToken cancellationToken, ContactTarget? target = null)
+    public async Task<List<RoomResponse>> GetRoomsAsync(CancellationToken cancellationToken)
+    {
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Get, "api/rooms", RequireSession(), cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<List<RoomResponse>>(cancellationToken) ?? throw new JsonException();
+    }
+
+    public Task CreateRoomAsync(CreateRoomRequest room, CancellationToken cancellationToken) =>
+        ChangeAsync(HttpMethod.Post, "api/rooms", cancellationToken, room);
+
+    public Task JoinRoomAsync(Guid roomId, CancellationToken cancellationToken) =>
+        ChangeAsync(HttpMethod.Put, $"api/rooms/{roomId}/connection", cancellationToken);
+
+    public Task LeaveRoomAsync(Guid roomId, CancellationToken cancellationToken) =>
+        ChangeAsync(HttpMethod.Delete, $"api/rooms/{roomId}/connection", cancellationToken);
+
+    public Task CloseRoomAsync(Guid roomId, CancellationToken cancellationToken) =>
+        ChangeAsync(HttpMethod.Delete, $"api/rooms/{roomId}", cancellationToken);
+
+    private async Task ChangeAsync(HttpMethod method, string path, CancellationToken cancellationToken, object? body = null)
     {
         using HttpResponseMessage response = await SendAsync(method, path, RequireSession(), cancellationToken,
-            target == null ? null : JsonContent.Create(target));
+            body == null ? null : JsonContent.Create(body));
         response.EnsureSuccessStatusCode();
     }
 
