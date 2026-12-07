@@ -91,6 +91,24 @@ public class ApiClient(HttpClient http) : IDisposable
     public Task CloseRoomAsync(Guid roomId, CancellationToken cancellationToken) =>
         ChangeAsync(HttpMethod.Delete, $"api/rooms/{roomId}", cancellationToken);
 
+    public async Task<Guid> StartKeyExchangeAsync(Guid roomId, CancellationToken cancellationToken) =>
+        (await ReadKeyExchangeAsync(HttpMethod.Post, $"api/rooms/{roomId}/key-exchange", cancellationToken)).Id;
+
+    public Task<RoomKeyExchangeResponse> GetKeyExchangeAsync(Guid roomId, Guid exchangeId, CancellationToken cancellationToken) =>
+        ReadKeyExchangeAsync(HttpMethod.Get, $"api/rooms/{roomId}/key-exchange/{exchangeId}", cancellationToken);
+
+    public Task PublishRoomKeyAsync(Guid roomId, Guid exchangeId, byte[] publicKey, CancellationToken cancellationToken) =>
+        ChangeAsync(HttpMethod.Put, $"api/rooms/{roomId}/key-exchange/{exchangeId}", cancellationToken,
+            new PublishRoomKeyRequest { PublicKey = publicKey });
+
+    private async Task<RoomKeyExchangeResponse> ReadKeyExchangeAsync(HttpMethod method, string path, CancellationToken cancellationToken)
+    {
+        using HttpResponseMessage response = await SendAsync(method, path, RequireSession(), cancellationToken);
+        response.EnsureSuccessStatusCode();
+        RoomKeyExchangeResponse? exchange = await response.Content.ReadFromJsonAsync<RoomKeyExchangeResponse>(cancellationToken);
+        return exchange == null || exchange.Id == Guid.Empty ? throw new JsonException() : exchange;
+    }
+
     private async Task ChangeAsync(HttpMethod method, string path, CancellationToken cancellationToken, object? body = null)
     {
         using HttpResponseMessage response = await SendAsync(method, path, RequireSession(), cancellationToken,

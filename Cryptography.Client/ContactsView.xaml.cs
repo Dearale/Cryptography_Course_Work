@@ -27,6 +27,7 @@ public partial class ContactsView : UserControl
         this.api = api;
         this.cancellationToken = cancellationToken;
         InitializeComponent();
+        roomKeyTimer.Tick += PollRoomKeys;
         AccountLogin.Text = user.Login;
         SearchLogin.TextChanged += (_, _) => SetSearchResult(null);
         ModeInput.ItemsSource = Enum.GetValues<CipherMode>();
@@ -35,13 +36,13 @@ public partial class ContactsView : UserControl
         PaddingInput.SelectedItem = PaddingMode.PKCS7;
     }
 
-    public Task RefreshAsync() => RunAsync(async () =>
+    public Task RefreshAsync(bool showLoading = true) => RunAsync(async () =>
     {
         await LoadListsAsync();
         if (RoomsTab.IsSelected)
             await LoadRoomsAsync();
         StatusText.Visibility = Visibility.Collapsed;
-    });
+    }, showLoading);
 
     private async void Refresh(object sender, RoutedEventArgs e) => await RefreshAsync();
 
@@ -116,7 +117,11 @@ public partial class ContactsView : UserControl
         if (removalTarget is UserResponse user)
         {
             ClearRemoval();
-            await ChangeAsync(() => api.RemoveContactAsync(user.Id, cancellationToken), "Контакт удалён.");
+            await ChangeAsync(async () =>
+            {
+                await api.RemoveContactAsync(user.Id, cancellationToken);
+                SetRooms(roomSnapshot.Where(room => room.ContactId != user.Id).ToList());
+            }, "Контакт удалён.");
         }
     }
 
@@ -181,13 +186,15 @@ public partial class ContactsView : UserControl
         }
     });
 
-    private async Task RunAsync(Func<Task> action)
+    private async Task RunAsync(Func<Task> action, bool showLoading = true)
     {
         if (!IsEnabled || cancellationToken.IsCancellationRequested)
             return;
 
+        roomKeyPoll?.Cancel();
         IsEnabled = false;
-        ShowStatus("Загрузка…", Brushes.DimGray);
+        if (showLoading)
+            ShowStatus("Загрузка…", Brushes.DimGray);
         try
         {
             await action();

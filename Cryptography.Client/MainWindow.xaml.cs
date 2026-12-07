@@ -1,8 +1,10 @@
+using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Cryptography.Contracts;
 
 namespace Cryptography.Client;
@@ -11,7 +13,9 @@ public partial class MainWindow : Window
 {
     private readonly ApiClient api;
     private readonly CancellationTokenSource lifetime = new();
+    private Task? logoutRequest;
     private bool registering;
+    private bool canClose;
 
     public MainWindow(ApiClient api)
     {
@@ -113,11 +117,16 @@ public partial class MainWindow : Window
 
     private async void Logout(object? sender, EventArgs e)
     {
+        if (lifetime.IsCancellationRequested)
+            return;
+
+        (Account.Content as ContactsView)?.StopRoomKeys();
         Account.IsEnabled = false;
         bool revoked = true;
         try
         {
-            await api.LogoutAsync(lifetime.Token);
+            logoutRequest = api.LogoutAsync(CancellationToken.None);
+            await logoutRequest;
         }
         catch (Exception exception) when (RequestErrors.IsExpected(exception))
         {
@@ -125,6 +134,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            logoutRequest = null;
             Account.IsEnabled = true;
         }
 
@@ -136,6 +146,7 @@ public partial class MainWindow : Window
 
     private void ShowLogin(string? message)
     {
+        (Account.Content as ContactsView)?.StopRoomKeys();
         Account.Visibility = Visibility.Collapsed;
         Account.Content = null;
         Width = 468;
@@ -161,9 +172,45 @@ public partial class MainWindow : Window
         _ => RequestErrors.Message(exception)
     };
 
+    protected override async void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || canClose || Account.Content is not ContactsView contacts)
+            return;
+
+        e.Cancel = true;
+        if (lifetime.IsCancellationRequested)
+            return;
+
+        lifetime.Cancel();
+        contacts.StopRoomKeys();
+        await Dispatcher.Yield(DispatcherPriority.Normal);
+        if (canClose)
+            return;
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(2));
+        try
+        {
+            await (logoutRequest ?? api.LogoutAsync(timeout.Token)).WaitAsync(timeout.Token);
+        }
+        catch (Exception exception) when (RequestErrors.IsExpected(exception))
+        {
+        }
+        finally
+        {
+            if (!canClose)
+            {
+                canClose = true;
+                Close();
+            }
+        }
+    }
+
     protected override void OnClosed(EventArgs e)
     {
+        canClose = true;
         lifetime.Cancel();
+        (Account.Content as ContactsView)?.StopRoomKeys();
         api.Dispose();
         lifetime.Dispose();
         base.OnClosed(e);
