@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Секретный чат" Width="468" SizeToContent="Height"
         MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
+        MaxWidth="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Width}"
         ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
         Background="#EEF3F4" Foreground="#19282D" FontFamily="Segoe UI" FontSize="14"
         Loaded="FocusLogin">
@@ -35,12 +36,7 @@
                             HorizontalAlignment="Stretch" MinHeight="38" Margin="0,8,0,0" />
                 </StackPanel>
 
-                <StackPanel x:Name="Account" Visibility="Collapsed">
-                    <TextBlock Text="Вы вошли как" Foreground="#4D636A" />
-                    <TextBlock x:Name="AccountLogin" FontSize="28" FontWeight="SemiBold"
-                               TextWrapping="Wrap" Margin="0,4,0,18" />
-                    <Button x:Name="LogoutButton" Content="Выйти" Click="Logout" HorizontalAlignment="Stretch" MinHeight="38" />
-                </StackPanel>
+                <ContentControl x:Name="Account" Visibility="Collapsed" HorizontalContentAlignment="Stretch" />
             </StackPanel>
         </Border>
     </ScrollViewer>

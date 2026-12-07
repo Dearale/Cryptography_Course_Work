@@ -1,0 +1,101 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Cryptography.Contracts;
+
+namespace Cryptography.Client;
+
+public class ApiClient(HttpClient http) : IDisposable
+{
+    private LoginResponse? session;
+
+    public async Task RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
+    {
+        using HttpResponseMessage response = await http.PostAsJsonAsync("api/auth/register", request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task<UserResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken)
+    {
+        using HttpResponseMessage response = await http.PostAsJsonAsync("api/auth/login", request, cancellationToken);
+        response.EnsureSuccessStatusCode();
+
+        LoginResponse? login = await response.Content.ReadFromJsonAsync<LoginResponse>(cancellationToken);
+        if (login?.User == null || string.IsNullOrEmpty(login.AccessToken))
+            throw new JsonException();
+
+        session = login;
+        return login.User;
+    }
+
+    public async Task LogoutAsync(CancellationToken cancellationToken)
+    {
+        LoginResponse? current = session;
+        session = null;
+        if (current == null)
+            return;
+
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Post, "api/auth/logout", current, cancellationToken);
+        if (response.StatusCode != HttpStatusCode.Unauthorized)
+            response.EnsureSuccessStatusCode();
+    }
+
+    public async Task<ContactsResponse> GetContactsAsync(CancellationToken cancellationToken)
+    {
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Get, "api/contacts", RequireSession(), cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<ContactsResponse>(cancellationToken) ?? throw new JsonException();
+    }
+
+    public async Task<UserResponse?> SearchContactAsync(string login, CancellationToken cancellationToken)
+    {
+        string path = "api/contacts/search?login=" + Uri.EscapeDataString(login);
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Get, path, RequireSession(), cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            return null;
+
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<UserResponse>(cancellationToken) ?? throw new JsonException();
+    }
+
+    public Task SendContactRequestAsync(ContactTarget target, CancellationToken cancellationToken) =>
+        ChangeContactAsync(HttpMethod.Post, "api/contacts/requests", cancellationToken, target);
+
+    public Task AcceptContactAsync(Guid requestId, CancellationToken cancellationToken) =>
+        ChangeContactAsync(HttpMethod.Post, $"api/contacts/requests/{requestId}/accept", cancellationToken);
+
+    public Task RejectContactAsync(Guid requestId, CancellationToken cancellationToken) =>
+        ChangeContactAsync(HttpMethod.Delete, $"api/contacts/requests/{requestId}", cancellationToken);
+
+    public Task RemoveContactAsync(Guid contactId, CancellationToken cancellationToken) =>
+        ChangeContactAsync(HttpMethod.Delete, $"api/contacts/{contactId}", cancellationToken);
+
+    private async Task ChangeContactAsync(HttpMethod method, string path, CancellationToken cancellationToken, ContactTarget? target = null)
+    {
+        using HttpResponseMessage response = await SendAsync(method, path, RequireSession(), cancellationToken,
+            target == null ? null : JsonContent.Create(target));
+        response.EnsureSuccessStatusCode();
+    }
+
+    private LoginResponse RequireSession() => session ?? throw new HttpRequestException("Сеанс завершён.", null, HttpStatusCode.Unauthorized);
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, LoginResponse current,
+        CancellationToken cancellationToken, HttpContent? content = null)
+    {
+        using HttpRequestMessage request = new(method, path) { Content = content };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", current.AccessToken);
+        HttpResponseMessage response = await http.SendAsync(request, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.Unauthorized && ReferenceEquals(session, current))
+            session = null;
+
+        return response;
+    }
+
+    public void Dispose()
+    {
+        session = null;
+        http.Dispose();
+    }
+}

@@ -1,7 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Net;
 using System.Net.Http;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 using Cryptography.Contracts;
@@ -10,13 +9,13 @@ namespace Cryptography.Client;
 
 public partial class MainWindow : Window
 {
-    private readonly AuthClient auth;
+    private readonly ApiClient api;
     private readonly CancellationTokenSource lifetime = new();
     private bool registering;
 
-    public MainWindow(AuthClient auth)
+    public MainWindow(ApiClient api)
     {
-        this.auth = auth;
+        this.api = api;
         InitializeComponent();
     }
 
@@ -76,20 +75,18 @@ public partial class MainWindow : Window
         {
             if (request is RegisterRequest registration)
             {
-                await auth.RegisterAsync(registration, lifetime.Token);
+                await api.RegisterAsync(registration, lifetime.Token);
                 SetMode(false);
                 ShowStatus("Аккаунт создан. Теперь можно войти.", Brushes.DarkGreen);
             }
             else
             {
-                UserResponse user = await auth.LoginAsync((LoginRequest)request, lifetime.Token);
-                AccountLogin.Text = user.Login;
-                AuthForm.Visibility = Visibility.Collapsed;
-                Account.Visibility = Visibility.Visible;
-                LogoutButton.Focus();
+                UserResponse user = await api.LoginAsync((LoginRequest)request, lifetime.Token);
+                if (!lifetime.IsCancellationRequested)
+                    await ShowContactsAsync(user);
             }
         }
-        catch (Exception exception) when (IsRequestError(exception))
+        catch (Exception exception) when (RequestErrors.IsExpected(exception))
         {
             if (!lifetime.IsCancellationRequested)
                 ShowStatus(RequestErrorMessage(exception));
@@ -102,32 +99,50 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Logout(object sender, RoutedEventArgs e)
+    private async Task ShowContactsAsync(UserResponse user)
     {
-        LogoutButton.IsEnabled = false;
+        ContactsView contacts = new(api, user, lifetime.Token);
+        contacts.LogoutRequested += Logout;
+        contacts.SessionExpired += (_, _) => ShowLogin("Сеанс завершён. Войдите снова.");
+        Account.Content = contacts;
+        AuthForm.Visibility = Visibility.Collapsed;
+        Account.Visibility = Visibility.Visible;
+        Width = 680;
+        await contacts.RefreshAsync();
+    }
+
+    private async void Logout(object? sender, EventArgs e)
+    {
+        Account.IsEnabled = false;
         bool revoked = true;
         try
         {
-            await auth.LogoutAsync(lifetime.Token);
+            await api.LogoutAsync(lifetime.Token);
         }
-        catch (Exception exception) when (IsRequestError(exception))
+        catch (Exception exception) when (RequestErrors.IsExpected(exception))
         {
             revoked = false;
         }
         finally
         {
-            LogoutButton.IsEnabled = true;
+            Account.IsEnabled = true;
         }
 
         if (lifetime.IsCancellationRequested)
             return;
 
+        ShowLogin(revoked ? null : "Вход на этом устройстве сброшен. Сервер не подтвердил завершение сеанса.");
+    }
+
+    private void ShowLogin(string? message)
+    {
         Account.Visibility = Visibility.Collapsed;
-        AccountLogin.Text = string.Empty;
+        Account.Content = null;
+        Width = 468;
         AuthForm.Visibility = Visibility.Visible;
         SetMode(false);
-        if (!revoked)
-            ShowStatus("Вход на этом устройстве сброшен. Сервер не подтвердил завершение сеанса.");
+        if (message != null)
+            ShowStatus(message);
         PasswordInput.Focus();
     }
 
@@ -138,26 +153,18 @@ public partial class MainWindow : Window
         StatusText.Visibility = Visibility.Visible;
     }
 
-    private static bool IsRequestError(Exception exception) =>
-        exception is HttpRequestException or OperationCanceledException or JsonException;
-
     private static string RequestErrorMessage(Exception exception) => exception switch
     {
         HttpRequestException { StatusCode: HttpStatusCode.Conflict } => "Этот логин уже занят.",
         HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } => "Неверный логин или пароль.",
         HttpRequestException { StatusCode: HttpStatusCode.BadRequest } => "Сервер отклонил данные. Проверьте логин и пароль.",
-        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "Слишком много попыток. Попробуйте позже.",
-        HttpRequestException { StatusCode: not null } => "Сервер вернул ошибку. Попробуйте ещё раз.",
-        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "Не удалось установить HTTPS-соединение. Проверьте сертификат сервера.",
-        HttpRequestException => "Не удалось подключиться к серверу.",
-        OperationCanceledException => "Сервер не ответил вовремя. Попробуйте ещё раз.",
-        _ => "Сервер вернул неожиданный ответ."
+        _ => RequestErrors.Message(exception)
     };
 
     protected override void OnClosed(EventArgs e)
     {
         lifetime.Cancel();
-        auth.Dispose();
+        api.Dispose();
         lifetime.Dispose();
         base.OnClosed(e);
     }

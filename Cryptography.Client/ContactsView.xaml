@@ -1,0 +1,98 @@
+<UserControl x:Class="Cryptography.Client.ContactsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel>
+        <DockPanel Margin="0,4,0,20">
+            <Button x:Name="LogoutButton" DockPanel.Dock="Right" Content="Выйти" Click="Logout" VerticalAlignment="Center" />
+            <StackPanel Margin="0,0,12,0">
+                <TextBlock Text="Контакты" FontSize="32" FontWeight="SemiBold" />
+                <TextBlock x:Name="AccountLogin" Foreground="#4D636A" TextTrimming="CharacterEllipsis" Margin="0,4,0,0" />
+            </StackPanel>
+        </DockPanel>
+
+        <Label Content="Поиск по логину" Target="{Binding ElementName=SearchLogin}" Padding="0" Margin="0,0,0,6" />
+        <DockPanel>
+            <Button x:Name="SearchButton" DockPanel.Dock="Right" Content="Найти" Click="Search" MinHeight="36"
+                    Margin="8,0,0,0" Style="{StaticResource AccentButtonStyle}" />
+            <TextBox x:Name="SearchLogin" MinHeight="36" VerticalContentAlignment="Center" KeyDown="SearchKeyDown" />
+        </DockPanel>
+
+        <Border x:Name="SearchResult" Visibility="Collapsed" Background="#EEF3F4" CornerRadius="8"
+                Padding="12,8" Margin="0,8,0,0">
+            <DockPanel>
+                <Button x:Name="SendRequestButton" DockPanel.Dock="Right" Content="Отправить заявку" Click="SendRequest"
+                        VerticalAlignment="Center" Margin="8,0,0,0" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="FoundLogin" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="FoundState" Foreground="#4D636A" FontSize="12" TextWrapping="Wrap" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <TextBlock x:Name="StatusText" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,12,0,0"
+                   AutomationProperties.LiveSetting="Polite" />
+
+        <Button x:Name="RefreshButton" Content="Обновить списки" Click="Refresh" HorizontalAlignment="Right" Margin="0,16,0,8" />
+
+        <TabControl x:Name="ContactTabs">
+            <TabItem Header="Контакты">
+                <StackPanel Margin="0,8,0,0">
+                    <TextBlock x:Name="EmptyContacts" Text="Контактов пока нет." Visibility="Collapsed" Foreground="#4D636A" Margin="8" />
+                    <ListBox x:Name="ContactList" Visibility="Collapsed" MaxHeight="272" HorizontalContentAlignment="Stretch">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="Удалить" Click="AskRemove" Margin="8,0,0,0" />
+                                    <TextBlock Text="{Binding Login}" ToolTip="{Binding Login}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <Border x:Name="RemovePrompt" Visibility="Collapsed" Background="#EEF3F4" Padding="12" Margin="0,8,0,0" CornerRadius="8">
+                        <StackPanel>
+                            <TextBlock x:Name="RemoveMessage" TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                <Button x:Name="CancelRemoveButton" Content="Отмена" Click="CancelRemove" Margin="0,0,8,0" />
+                                <Button x:Name="ConfirmRemoveButton" Content="Удалить контакт" Click="Remove" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </TabItem>
+            <TabItem Header="Входящие">
+                <StackPanel Margin="0,8,0,0">
+                    <TextBlock x:Name="EmptyIncoming" Text="Нет входящих заявок." Visibility="Collapsed" Foreground="#4D636A" Margin="8" />
+                    <ListBox x:Name="IncomingList" Visibility="Collapsed" MaxHeight="272" HorizontalContentAlignment="Stretch">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                        <Button Content="Принять" Click="AcceptRequest" Margin="0,0,6,0" />
+                                        <Button Content="Отклонить" Click="RejectRequest" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding User.Login}" ToolTip="{Binding User.Login}"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </StackPanel>
+            </TabItem>
+            <TabItem Header="Исходящие">
+                <StackPanel Margin="0,8,0,0">
+                    <TextBlock x:Name="EmptyOutgoing" Text="Нет исходящих заявок." Visibility="Collapsed" Foreground="#4D636A" Margin="8" />
+                    <ListBox x:Name="OutgoingList" Visibility="Collapsed" MaxHeight="272" HorizontalContentAlignment="Stretch">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="Ожидает ответа" Foreground="#4D636A" Margin="8,0,0,0" />
+                                    <TextBlock Text="{Binding User.Login}" ToolTip="{Binding User.Login}" TextTrimming="CharacterEllipsis" />
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+    </StackPanel>
+</UserControl>

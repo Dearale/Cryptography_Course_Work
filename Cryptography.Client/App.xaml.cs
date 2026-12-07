@@ -24,7 +24,7 @@ public partial class App : Application
             BaseAddress = new Uri(uri.AbsoluteUri.TrimEnd('/') + "/"),
             Timeout = TimeSpan.FromSeconds(10)
         };
-        MainWindow = new MainWindow(new AuthClient(http));
+        MainWindow = new MainWindow(new ApiClient(http));
         MainWindow.Show();
     }
 }
