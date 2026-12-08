@@ -85,7 +85,8 @@ public partial class ContactsView
     {
         Dictionary<Guid, string> logins = contacts?.Contacts.ToDictionary(contact => contact.Id, contact => contact.Login) ?? [];
         List<RoomRow> rows = roomSnapshot.Select(room => new RoomRow(room,
-            logins.GetValueOrDefault(room.ContactId, "Неизвестный контакт"), RoomKeyStatus(room))).ToList();
+            logins.GetValueOrDefault(room.ContactId, "Неизвестный контакт"), RoomKeyStatus(room),
+            roomKeys.GetValueOrDefault(room.Id)?.Chat != null)).ToList();
         if (RoomList.ItemsSource is not List<RoomRow> previous || !previous.SequenceEqual(rows))
             SetList(RoomList, EmptyRooms, rows);
     }
@@ -112,6 +113,13 @@ public partial class ContactsView
         }
     }
 
+    private void OpenChat(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: RoomRow row } &&
+            roomKeys.GetValueOrDefault(row.Room.Id)?.Chat is RoomChat chat)
+            chat.Open(Window.GetWindow(this), row.Login);
+    }
+
     private async Task DisconnectRoomAsync(RoomResponse room, bool close)
     {
         if (close)
@@ -126,7 +134,7 @@ public partial class ContactsView
         }
     }
 
-    private record RoomRow(RoomResponse Room, string Login, string? KeyStatus)
+    private record RoomRow(RoomResponse Room, string Login, string? KeyStatus, bool CanChat)
     {
         public string Summary => $"{Room.Settings.Algorithm.ToString().ToUpperInvariant()} · {Room.Settings.Mode} · {Room.Settings.Padding} · {Room.Id.ToString("N")[..8]}";
         public string ConnectionAction => Room.IsJoined ? "Выйти" : "Войти";

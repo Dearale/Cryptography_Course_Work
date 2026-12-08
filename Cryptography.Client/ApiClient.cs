@@ -101,6 +101,20 @@ public class ApiClient(HttpClient http) : IDisposable
         ChangeAsync(HttpMethod.Put, $"api/rooms/{roomId}/key-exchange/{exchangeId}", cancellationToken,
             new PublishRoomKeyRequest { PublicKey = publicKey });
 
+    public Task SendFragmentAsync(Guid roomId, Guid exchangeId, CiphertextFragment fragment, CancellationToken cancellationToken) =>
+        ChangeAsync(HttpMethod.Post, $"api/rooms/{roomId}/key-exchange/{exchangeId}/fragments", cancellationToken, fragment);
+
+    public async Task<CiphertextFragment?> ReceiveFragmentAsync(Guid roomId, Guid exchangeId, CancellationToken cancellationToken)
+    {
+        string path = $"api/rooms/{roomId}/key-exchange/{exchangeId}/fragments/receive";
+        using HttpResponseMessage response = await SendAsync(HttpMethod.Post, path, RequireSession(), cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NoContent)
+            return null;
+
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<CiphertextFragment>(cancellationToken) ?? throw new JsonException();
+    }
+
     private async Task<RoomKeyExchangeResponse> ReadKeyExchangeAsync(HttpMethod method, string path, CancellationToken cancellationToken)
     {
         using HttpResponseMessage response = await SendAsync(method, path, RequireSession(), cancellationToken);

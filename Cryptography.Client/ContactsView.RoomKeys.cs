@@ -19,14 +19,14 @@ public partial class ContactsView
         roomKeyTimer.Stop();
         roomKeyPoll?.Cancel();
         foreach (RoomExchange exchange in roomKeys.Values)
-            exchange.Reset();
+            exchange.Close();
         roomKeys.Clear();
     }
 
     private void ForgetRoomKey(Guid roomId)
     {
         if (roomKeys.Remove(roomId, out RoomExchange? exchange))
-            exchange.Reset();
+            exchange.Close();
     }
 
     private string? RoomKeyStatus(RoomResponse room)
@@ -111,6 +111,7 @@ public partial class ContactsView
 
         public bool HasKey => sessionKey != null;
         public string? Error { get; private set; }
+        public RoomChat? Chat { get; private set; }
 
         public async Task UpdateAsync(ApiClient api, RoomResponse room, CancellationToken token)
         {
@@ -155,6 +156,8 @@ public partial class ContactsView
                 }
                 sessionKey = key;
             }
+            if (sessionKey != null)
+                (Chat ??= new RoomChat(api, room)).Connect(exchangeId, sessionKey);
             Error = null;
         }
 
@@ -166,6 +169,7 @@ public partial class ContactsView
 
         public void ClearKey()
         {
+            Chat?.Pause();
             if (sessionKey != null)
                 CryptographicOperations.ZeroMemory(sessionKey);
             sessionKey = null;
@@ -178,6 +182,12 @@ public partial class ContactsView
             exchangeId = Guid.Empty;
             published = false;
             Error = null;
+        }
+
+        public void Close()
+        {
+            Reset();
+            Chat?.Close();
         }
     }
 }
