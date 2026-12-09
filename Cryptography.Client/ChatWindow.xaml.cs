@@ -1,10 +1,12 @@
 using System.Collections.Specialized;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Microsoft.Win32;
 
 namespace Cryptography.Client;
 
@@ -49,9 +51,15 @@ public partial class ChatWindow : Window
     private void UpdateControls()
     {
         bool busy = sending != null;
-        ConnectionText.Text = chat.ReceiveStatus ?? (chat.IsConnected ? "Ключ согласован" : "Ожидание соединения");
+        ConnectionText.Text = chat.ReceiveStatus ?? (chat.IsReceiving
+            ? chat.ReceiveProgress.HasValue ? "Получаем сообщение…" : "Расшифровываем…"
+            : chat.IsConnected ? "Ключ согласован" : "Ожидание соединения");
+        ReceiveProgress.Value = chat.ReceiveProgress ?? 0;
+        ReceiveProgress.IsIndeterminate = chat.IsReceiving && !chat.ReceiveProgress.HasValue;
+        ReceiveProgress.Visibility = CancelReceiveButton.Visibility = chat.IsReceiving ? Visibility.Visible : Visibility.Hidden;
         Draft.IsReadOnly = busy;
         SendButton.IsEnabled = chat.IsConnected && !busy && !string.IsNullOrWhiteSpace(Draft.Text);
+        AttachButton.IsEnabled = chat.IsConnected && !busy;
         CancelSendButton.IsEnabled = busy;
     }
 
@@ -67,22 +75,33 @@ public partial class ChatWindow : Window
 
     private async void Send(object sender, RoutedEventArgs e) => await SendAsync();
 
-    private async Task SendAsync()
+    private async void Attach(object sender, RoutedEventArgs e)
     {
-        if (sending != null || !chat.IsConnected || string.IsNullOrWhiteSpace(Draft.Text))
+        OpenFileDialog picker = new()
+        {
+            Title = $"Выберите файл до {RoomMessagePacket.MaxFileBytes / (1024 * 1024)} МиБ",
+            CheckFileExists = true
+        };
+        if (picker.ShowDialog(this) == true)
+            await SendAsync(picker.FileName);
+    }
+
+    private async Task SendAsync(string? path = null)
+    {
+        if (sending != null || !chat.IsConnected || (path == null && string.IsNullOrWhiteSpace(Draft.Text)))
             return;
 
         string text = Draft.Text;
-        if (Encoding.UTF8.GetByteCount(text) > RoomTextMessage.MaxTextBytes)
+        if (path == null && Encoding.UTF8.GetByteCount(text) > RoomMessagePacket.MaxTextBytes)
         {
-            SetSendStatus($"Текст должен занимать до {RoomTextMessage.MaxTextBytes / 1024} КБ в UTF-8.", Brushes.Firebrick);
+            SetSendStatus($"Текст должен занимать до {RoomMessagePacket.MaxTextBytes / 1024} КБ в UTF-8.", Brushes.Firebrick);
             return;
         }
 
         using CancellationTokenSource operation = new();
         sending = operation;
         UpdateControls();
-        SetSendStatus("Шифруем…", Brushes.DimGray);
+        SetSendStatus(path == null ? "Шифруем…" : "Читаем и шифруем файл…", Brushes.DimGray);
         SendProgress.Value = 0;
         SendProgress.IsIndeterminate = true;
         SendProgress.Visibility = Visibility.Visible;
@@ -97,13 +116,27 @@ public partial class ChatWindow : Window
 
         try
         {
-            await chat.SendAsync(text, progress, operation.Token);
-            Draft.Clear();
+            if (path == null)
+            {
+                await chat.SendAsync(text, progress, operation.Token);
+                Draft.Clear();
+            }
+            else
+                await chat.SendFileAsync(path, progress, operation.Token);
+
             SetSendStatus("Отправлено.", Brushes.DarkGreen);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested || !chat.IsConnected)
         {
             SetSendStatus("Отправка отменена.", Brushes.DimGray);
+        }
+        catch (ArgumentException exception) when (path != null && exception.ParamName == "path")
+        {
+            SetSendStatus($"Максимальный размер файла — {RoomMessagePacket.MaxFileBytes / (1024 * 1024)} МиБ.", Brushes.Firebrick);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            SetSendStatus("Не удалось прочитать файл.", Brushes.Firebrick);
         }
         catch (Exception exception) when (RequestErrors.IsExpected(exception) || exception is CryptographicException or ArgumentException)
         {
@@ -118,6 +151,28 @@ public partial class ChatWindow : Window
     }
 
     private void CancelSend(object sender, RoutedEventArgs e) => sending?.Cancel();
+
+    private void CancelReceive(object sender, RoutedEventArgs e) => chat.CancelReceive();
+
+    private async void SaveAttachment(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: ChatAttachment attachment })
+            return;
+
+        SaveFileDialog picker = new() { FileName = attachment.Name, OverwritePrompt = true };
+        if (picker.ShowDialog(this) != true)
+            return;
+
+        try
+        {
+            await attachment.SaveAsync(picker.FileName, CancellationToken.None);
+            SetSendStatus("Файл сохранён.", Brushes.DarkGreen);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            SetSendStatus("Не удалось сохранить файл.", Brushes.Firebrick);
+        }
+    }
 
     private void SetSendStatus(string message, Brush color)
     {

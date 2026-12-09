@@ -9,10 +9,16 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <StackPanel Margin="0,0,0,12">
-            <TextBlock x:Name="ContactName" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-            <TextBlock x:Name="ConnectionText" Foreground="#4D636A" TextTrimming="CharacterEllipsis" />
-        </StackPanel>
+        <DockPanel Margin="0,0,0,12">
+            <Button x:Name="CancelReceiveButton" DockPanel.Dock="Right" Content="Отменить приём" Click="CancelReceive"
+                    Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Hidden" />
+            <StackPanel>
+                <TextBlock x:Name="ContactName" FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="ConnectionText" Foreground="#4D636A" TextTrimming="CharacterEllipsis" />
+                <ProgressBar x:Name="ReceiveProgress" Height="4" Margin="0,4,0,0" Minimum="0" Maximum="1"
+                             Visibility="Hidden" AutomationProperties.Name="Приём сообщения" />
+            </StackPanel>
+        </DockPanel>
         <ListBox x:Name="MessageList" Grid.Row="1" Background="White" BorderBrush="#D7E1E3"
                  Padding="6" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                  VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="Сообщения">
@@ -31,7 +37,51 @@
                                 </Style.Triggers>
                             </Style>
                         </Border.Style>
-                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                        <StackPanel>
+                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <ContentControl Content="{Binding Attachment}">
+                                <ContentControl.Style>
+                                    <Style TargetType="ContentControl">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Attachment}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ContentControl.Style>
+                                <ContentControl.ContentTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <Image Source="{Binding Preview}" MaxHeight="210" MaxWidth="360" Stretch="Uniform"
+                                                   HorizontalAlignment="Left" Margin="0,0,0,6" AutomationProperties.Name="{Binding Name}">
+                                                <Image.Style>
+                                                    <Style TargetType="Image">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Preview}" Value="{x:Null}">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Image.Style>
+                                            </Image>
+                                            <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Size}" Foreground="#4D636A" Margin="0,2,0,6" />
+                                            <Button Content="Сохранить…" Click="SaveAttachment" HorizontalAlignment="Left" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ContentControl.ContentTemplate>
+                            </ContentControl>
+                        </StackPanel>
                     </Border>
                 </DataTemplate>
             </ListBox.ItemTemplate>
@@ -41,13 +91,14 @@
                      PreviewKeyDown="DraftKeyDown" TextChanged="DraftChanged" AutomationProperties.Name="Текст сообщения" />
             <ProgressBar x:Name="SendProgress" Height="4" Margin="0,6,0,2" Minimum="0" Maximum="1" Visibility="Hidden"
                          AutomationProperties.Name="Отправка сообщения" />
-            <DockPanel>
+            <TextBlock x:Name="SendStatus" MinHeight="20" Margin="0,0,0,4" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite" />
+            <DockPanel LastChildFill="False">
+                <Button x:Name="AttachButton" DockPanel.Dock="Left" Content="Прикрепить файл" Click="Attach" />
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
                     <Button x:Name="CancelSendButton" Content="Отмена" Click="CancelSend" Margin="0,0,6,0" IsEnabled="False" />
                     <Button x:Name="SendButton" Content="Отправить" Click="Send" Style="{StaticResource AccentButtonStyle}" />
                 </StackPanel>
-                <TextBlock x:Name="SendStatus" VerticalAlignment="Center" TextWrapping="Wrap"
-                           AutomationProperties.LiveSetting="Polite" />
             </DockPanel>
         </StackPanel>
     </Grid>
