@@ -12,14 +12,16 @@ namespace Cryptography.Client;
 public partial class MainWindow : Window
 {
     private readonly ApiClient api;
+    private readonly ChatHistory history;
     private readonly CancellationTokenSource lifetime = new();
     private Task? logoutRequest;
     private bool registering;
     private bool canClose;
 
-    public MainWindow(ApiClient api)
+    public MainWindow(ApiClient api, ChatHistory? history = null)
     {
         this.api = api;
+        this.history = history ?? new ChatHistory(ChatHistory.DefaultPath);
         InitializeComponent();
     }
 
@@ -105,7 +107,7 @@ public partial class MainWindow : Window
 
     private async Task ShowContactsAsync(UserResponse user)
     {
-        ContactsView contacts = new(api, user, lifetime.Token);
+        ContactsView contacts = new(api, user, lifetime.Token, history);
         contacts.LogoutRequested += Logout;
         contacts.SessionExpired += (_, _) => ShowLogin("Сеанс завершён. Войдите снова.");
         Account.Content = contacts;
@@ -126,6 +128,7 @@ public partial class MainWindow : Window
         try
         {
             logoutRequest = api.LogoutAsync(CancellationToken.None);
+            await history.FlushAsync();
             await logoutRequest;
         }
         catch (Exception exception) when (RequestErrors.IsExpected(exception))
@@ -185,6 +188,10 @@ public partial class MainWindow : Window
         lifetime.Cancel();
         contacts.StopRoomKeys();
         await Dispatcher.Yield(DispatcherPriority.Normal);
+        if (canClose)
+            return;
+
+        await history.FlushAsync();
         if (canClose)
             return;
 

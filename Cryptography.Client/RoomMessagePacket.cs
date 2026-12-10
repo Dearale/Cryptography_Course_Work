@@ -41,18 +41,19 @@ public static class RoomMessagePacket
         return EncryptAsync(utf8.GetBytes(text), isFile: false, messageId, settings, sessionKey, token);
     }
 
-    public static Task<byte[]> EncryptAsync(ChatAttachment file, Guid messageId, RoomCipherSettings settings,
+    public static async Task<byte[]> EncryptAsync(ChatAttachment file, Guid messageId, RoomCipherSettings settings,
         byte[] sessionKey, CancellationToken token)
     {
-        if (file.Data.Length > MaxFileBytes || !IsFileNameValid(file.Name))
+        byte[] data = await file.LoadDataAsync(token);
+        if (data.Length > MaxFileBytes || !IsFileNameValid(file.Name))
             throw new ArgumentException("Недопустимое имя или размер файла", nameof(file));
 
         int nameLen = utf8.GetByteCount(file.Name);
-        byte[] plain = new byte[sizeof(ushort) + nameLen + file.Data.Length];
+        byte[] plain = new byte[sizeof(ushort) + nameLen + data.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(plain, (ushort)nameLen);
         utf8.GetBytes(file.Name, plain.AsSpan(sizeof(ushort), nameLen));
-        file.Data.CopyTo(plain, sizeof(ushort) + nameLen);
-        return EncryptAsync(plain, isFile: true, messageId, settings, sessionKey, token);
+        data.CopyTo(plain, sizeof(ushort) + nameLen);
+        return await EncryptAsync(plain, isFile: true, messageId, settings, sessionKey, token);
     }
 
     private static async Task<byte[]> EncryptAsync(byte[] plain, bool isFile, Guid messageId,

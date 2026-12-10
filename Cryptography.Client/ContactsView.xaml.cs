@@ -14,6 +14,8 @@ namespace Cryptography.Client;
 public partial class ContactsView : UserControl
 {
     private readonly ApiClient api;
+    private readonly ChatHistory history;
+    private readonly Guid userId;
     private readonly CancellationToken cancellationToken;
     private ContactsResponse? contacts;
     private UserResponse? foundUser;
@@ -22,9 +24,11 @@ public partial class ContactsView : UserControl
     public event EventHandler? LogoutRequested;
     public event EventHandler? SessionExpired;
 
-    public ContactsView(ApiClient api, UserResponse user, CancellationToken cancellationToken)
+    public ContactsView(ApiClient api, UserResponse user, CancellationToken cancellationToken, ChatHistory history)
     {
         this.api = api;
+        this.history = history;
+        userId = user.Id;
         this.cancellationToken = cancellationToken;
         InitializeComponent();
         roomKeyTimer.Tick += PollRoomKeys;

@@ -78,12 +78,7 @@ public partial class ContactsView
     private async Task UpdateRoomKeyAsync(RoomResponse room, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!roomKeys.TryGetValue(room.Id, out RoomExchange? exchange))
-        {
-            exchange = new RoomExchange();
-            roomKeys.Add(room.Id, exchange);
-        }
-
+        RoomExchange exchange = GetRoomExchange(room);
         try
         {
             await exchange.UpdateAsync(api, room, token);
@@ -102,7 +97,18 @@ public partial class ContactsView
         }
     }
 
-    private class RoomExchange
+    private RoomExchange GetRoomExchange(RoomResponse room)
+    {
+        if (!roomKeys.TryGetValue(room.Id, out RoomExchange? exchange))
+        {
+            exchange = new RoomExchange(new RoomChat(api, room, history, userId));
+            roomKeys.Add(room.Id, exchange);
+        }
+
+        return exchange;
+    }
+
+    private class RoomExchange(RoomChat chat)
     {
         private Guid exchangeId;
         private DiffieHellman? dh;
@@ -111,7 +117,7 @@ public partial class ContactsView
 
         public bool HasKey => sessionKey != null;
         public string? Error { get; private set; }
-        public RoomChat? Chat { get; private set; }
+        public RoomChat Chat { get; } = chat;
 
         public async Task UpdateAsync(ApiClient api, RoomResponse room, CancellationToken token)
         {
@@ -157,7 +163,7 @@ public partial class ContactsView
                 sessionKey = key;
             }
             if (sessionKey != null)
-                (Chat ??= new RoomChat(api, room)).Connect(exchangeId, sessionKey);
+                Chat.Connect(exchangeId, sessionKey);
             Error = null;
         }
 
@@ -169,7 +175,7 @@ public partial class ContactsView
 
         public void ClearKey()
         {
-            Chat?.Pause();
+            Chat.Pause();
             if (sessionKey != null)
                 CryptographicOperations.ZeroMemory(sessionKey);
             sessionKey = null;
@@ -187,7 +193,7 @@ public partial class ContactsView
         public void Close()
         {
             Reset();
-            Chat?.Close();
+            Chat.Close();
         }
     }
 }

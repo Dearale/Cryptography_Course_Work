@@ -7,13 +7,19 @@ using Cryptography.Contracts;
 
 namespace Cryptography.Client;
 
-public class RoomChat(ApiClient api, RoomResponse room)
+public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Guid userId)
 {
     private const int MaxPendingMessages = 4;
     private const int MaxFragments = (RoomMessagePacket.MaxPacketBytes + CiphertextFragment.MaxBytes - 1) / CiphertextFragment.MaxBytes;
 
     private readonly Dictionary<Guid, IncomingMessage> incoming = [];
     private readonly HashSet<Guid> received = [];
+    private readonly List<long> displayedRows = [];
+    private long beforeId = long.MaxValue;
+    private bool historyLoaded;
+    private bool historyReadFailed;
+    private bool historyWriteFailed;
+    private bool closed;
     private Guid exchangeId;
     private Connection? connection;
     private ChatWindow? window;
@@ -25,11 +31,15 @@ public class RoomChat(ApiClient api, RoomResponse room)
     public bool IsReceiving => receivingId.HasValue;
     public double? ReceiveProgress { get; private set; }
     public string? ReceiveStatus { get; private set; }
+    public bool HasEarlierMessages { get; private set; }
+    public bool LoadingHistory { get; private set; }
+    public string? HistoryError => historyReadFailed ? "Не удалось загрузить историю."
+        : historyWriteFailed ? "Не удалось сохранить сообщение в истории." : null;
     public event EventHandler? StateChanged;
 
     public void Connect(Guid id, byte[] key)
     {
-        if (connection != null && exchangeId == id)
+        if (closed || (connection != null && exchangeId == id))
             return;
 
         Pause();
@@ -76,11 +86,85 @@ public class RoomChat(ApiClient api, RoomResponse room)
 
     public void Close()
     {
+        closed = true;
         Pause();
         window?.Close();
         incoming.Clear();
         received.Clear();
+        displayedRows.Clear();
         Messages.Clear();
+    }
+
+    public async Task LoadHistoryAsync(bool earlier = false)
+    {
+        if (closed || LoadingHistory || (historyLoaded && (!earlier || !HasEarlierMessages)))
+            return;
+
+        LoadingHistory = true;
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            List<(long Id, ChatMessage Message)> page = await history.ReadPageAsync(userId, room.Id, beforeId);
+            if (closed)
+                return;
+
+            historyLoaded = true;
+            historyReadFailed = false;
+            HasEarlierMessages = page.Count > ChatHistory.PageSize;
+            foreach ((long id, ChatMessage message) in page.Take(ChatHistory.PageSize))
+            {
+                DisplayStoredMessage(id, message);
+                beforeId = id;
+            }
+        }
+        catch (Exception exception) when (ChatHistory.IsStorageError(exception))
+        {
+            historyReadFailed = true;
+        }
+        finally
+        {
+            LoadingHistory = false;
+            if (!closed)
+                StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private async Task RememberAsync(Guid messageId, ChatMessage message)
+    {
+        try
+        {
+            long? id = await history.AppendAsync(userId, room.Id, messageId, message);
+            if (closed || id is not long rowId)
+                return;
+
+            if (message.Attachment is ChatAttachment file)
+                message = message with
+                {
+                    Attachment = ChatAttachment.FromHistory(file.Name, file.ByteCount, file.Preview,
+                        token => history.ReadFileAsync(userId, room.Id, rowId, token))
+                };
+            DisplayStoredMessage(rowId, message);
+        }
+        catch (Exception exception) when (ChatHistory.IsStorageError(exception))
+        {
+            if (closed)
+                return;
+
+            Messages.Add(message);
+            historyWriteFailed = true;
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void DisplayStoredMessage(long id, ChatMessage message)
+    {
+        int index = displayedRows.BinarySearch(id);
+        if (index >= 0)
+            return;
+
+        index = ~index;
+        displayedRows.Insert(index, id);
+        Messages.Insert(index, message);
     }
 
     public Task SendAsync(string text, IProgress<double> progress, CancellationToken token) =>
@@ -133,7 +217,7 @@ public class RoomChat(ApiClient api, RoomResponse room)
         }
 
         token.ThrowIfCancellationRequested();
-        Messages.Add(new ChatMessage(text, Outgoing: true, file));
+        await RememberAsync(messageId, new ChatMessage(text, Outgoing: true, file));
     }
 
     private static bool IsTemporarySendError(Exception exception) =>
@@ -218,7 +302,7 @@ public class RoomChat(ApiClient api, RoomResponse room)
 
             operation.Token.ThrowIfCancellationRequested();
             received.Add(id);
-            Messages.Add(message);
+            await RememberAsync(id, message);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested && !token.IsCancellationRequested)
         {

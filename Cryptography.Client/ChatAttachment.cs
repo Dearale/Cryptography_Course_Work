@@ -4,9 +4,18 @@ using System.Windows.Media.Imaging;
 
 namespace Cryptography.Client;
 
-public record ChatAttachment(string Name, byte[] Data, BitmapSource? Preview = null)
+public record ChatAttachment(string Name, byte[]? Data, BitmapSource? Preview = null)
 {
-    public string Size => $"{Data.Length:N0} байт";
+    public int ByteCount { get; private init; } = Data?.Length ?? 0;
+    private Func<CancellationToken, Task<byte[]>>? ReadStoredData { get; init; }
+
+    public string Size => $"{ByteCount:N0} байт";
+
+    public static ChatAttachment FromHistory(string name, int length, BitmapSource? preview, Func<CancellationToken, Task<byte[]>> read) =>
+        new(name, null, preview) { ByteCount = length, ReadStoredData = read };
+
+    public Task<byte[]> LoadDataAsync(CancellationToken token) =>
+        ReadStoredData?.Invoke(token) ?? Task.FromResult(Data ?? throw new InvalidOperationException("Данные файла недоступны"));
 
     public static async Task<ChatAttachment> ReadAsync(string path, CancellationToken token)
     {
@@ -21,16 +30,17 @@ public record ChatAttachment(string Name, byte[] Data, BitmapSource? Preview = n
     }
 
     public Task<ChatAttachment> WithPreviewAsync(CancellationToken token) =>
-        Task.Run(() => this with { Preview = ReadPreview() }, token);
+        Task.Run(() => this with { Preview = ReadPreview(Data) }, token);
 
     public async Task SaveAsync(string path, CancellationToken token)
     {
+        byte[] data = await LoadDataAsync(token);
         string temp = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
         FileStream output = new(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous);
         try
         {
             await using (output)
-                await output.WriteAsync(Data, token);
+                await output.WriteAsync(data, token);
 
             token.ThrowIfCancellationRequested();
             File.Move(temp, path, overwrite: true);
@@ -41,11 +51,14 @@ public record ChatAttachment(string Name, byte[] Data, BitmapSource? Preview = n
         }
     }
 
-    private BitmapSource? ReadPreview()
+    public static BitmapSource? ReadPreview(byte[]? data)
     {
+        if (data == null)
+            return null;
+
         try
         {
-            using MemoryStream stream = new(Data, writable: false);
+            using MemoryStream stream = new(data, writable: false);
             BitmapDecoder decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
             BitmapFrame frame = decoder.Frames[0];
             if ((long)frame.PixelWidth * frame.PixelHeight > 20_000_000)

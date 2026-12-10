@@ -71,13 +71,22 @@ public partial class ContactsView
     private void SetRooms(List<RoomResponse> rooms)
     {
         roomSnapshot = rooms;
-        HashSet<Guid> joined = rooms.Where(room => room.IsJoined).Select(room => room.Id).ToHashSet();
-        foreach (Guid roomId in roomKeys.Keys.Where(id => !joined.Contains(id)).ToArray())
+        HashSet<Guid> available = rooms.Select(room => room.Id).ToHashSet();
+        foreach (Guid roomId in roomKeys.Keys.Where(id => !available.Contains(id)).ToArray())
             ForgetRoomKey(roomId);
+
         foreach (RoomResponse room in rooms)
-            if (!room.IsContactJoined && roomKeys.TryGetValue(room.Id, out RoomExchange? exchange))
+        {
+            if (!roomKeys.TryGetValue(room.Id, out RoomExchange? exchange))
+                continue;
+
+            if (!room.IsJoined)
+                exchange.Reset();
+            else if (!room.IsContactJoined)
                 exchange.ClearKey();
-        roomKeyTimer.IsEnabled = joined.Count != 0 && !cancellationToken.IsCancellationRequested;
+        }
+
+        roomKeyTimer.IsEnabled = rooms.Any(room => room.IsJoined) && !cancellationToken.IsCancellationRequested;
         DisplayRooms();
     }
 
@@ -85,8 +94,7 @@ public partial class ContactsView
     {
         Dictionary<Guid, string> logins = contacts?.Contacts.ToDictionary(contact => contact.Id, contact => contact.Login) ?? [];
         List<RoomRow> rows = roomSnapshot.Select(room => new RoomRow(room,
-            logins.GetValueOrDefault(room.ContactId, "Неизвестный контакт"), RoomKeyStatus(room),
-            roomKeys.GetValueOrDefault(room.Id)?.Chat != null)).ToList();
+            logins.GetValueOrDefault(room.ContactId, "Неизвестный контакт"), RoomKeyStatus(room))).ToList();
         if (RoomList.ItemsSource is not List<RoomRow> previous || !previous.SequenceEqual(rows))
             SetList(RoomList, EmptyRooms, rows);
     }
@@ -115,9 +123,8 @@ public partial class ContactsView
 
     private void OpenChat(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: RoomRow row } &&
-            roomKeys.GetValueOrDefault(row.Room.Id)?.Chat is RoomChat chat)
-            chat.Open(Window.GetWindow(this), row.Login);
+        if (sender is Button { DataContext: RoomRow row })
+            GetRoomExchange(row.Room).Chat.Open(Window.GetWindow(this), row.Login);
     }
 
     private async Task DisconnectRoomAsync(RoomResponse room, bool close)
@@ -134,7 +141,7 @@ public partial class ContactsView
         }
     }
 
-    private record RoomRow(RoomResponse Room, string Login, string? KeyStatus, bool CanChat)
+    private record RoomRow(RoomResponse Room, string Login, string? KeyStatus)
     {
         public string Summary => $"{Room.Settings.Algorithm.ToString().ToUpperInvariant()} · {Room.Settings.Mode} · {Room.Settings.Padding} · {Room.Id.ToString("N")[..8]}";
         public string ConnectionAction => Room.IsJoined ? "Выйти" : "Войти";

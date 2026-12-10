@@ -24,15 +24,27 @@ public partial class ChatWindow : Window
         MessageList.ItemsSource = chat.Messages;
         chat.Messages.CollectionChanged += MessagesChanged;
         chat.StateChanged += ConnectionChanged;
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
-            ScrollToLastMessage();
             Draft.Focus();
+            await chat.LoadHistoryAsync();
+            ScrollToLastMessage();
         };
         UpdateControls();
     }
 
-    private void MessagesChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScrollToLastMessage();
+    private void MessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (!chat.LoadingHistory && e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex == chat.Messages.Count - 1)
+            ScrollToLastMessage();
+    }
+
+    private async void LoadEarlier(object sender, RoutedEventArgs e)
+    {
+        await chat.LoadHistoryAsync(earlier: true);
+        if (chat.Messages.Count != 0)
+            MessageList.ScrollIntoView(chat.Messages[0]);
+    }
 
     private void ScrollToLastMessage()
     {
@@ -57,6 +69,10 @@ public partial class ChatWindow : Window
         ReceiveProgress.Value = chat.ReceiveProgress ?? 0;
         ReceiveProgress.IsIndeterminate = chat.IsReceiving && !chat.ReceiveProgress.HasValue;
         ReceiveProgress.Visibility = CancelReceiveButton.Visibility = chat.IsReceiving ? Visibility.Visible : Visibility.Hidden;
+        HistoryStatus.Text = chat.HistoryError ?? string.Empty;
+        HistoryStatus.Visibility = chat.HistoryError == null ? Visibility.Collapsed : Visibility.Visible;
+        EarlierButton.Visibility = chat.HasEarlierMessages ? Visibility.Visible : Visibility.Collapsed;
+        EarlierButton.IsEnabled = !chat.LoadingHistory;
         Draft.IsReadOnly = busy;
         SendButton.IsEnabled = chat.IsConnected && !busy && !string.IsNullOrWhiteSpace(Draft.Text);
         AttachButton.IsEnabled = chat.IsConnected && !busy;
@@ -168,7 +184,7 @@ public partial class ChatWindow : Window
             await attachment.SaveAsync(picker.FileName, CancellationToken.None);
             SetSendStatus("Файл сохранён.", Brushes.DarkGreen);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception exception) when (ChatHistory.IsStorageError(exception) || exception is ArgumentException)
         {
             SetSendStatus("Не удалось сохранить файл.", Brushes.Firebrick);
         }
