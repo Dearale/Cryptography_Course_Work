@@ -9,6 +9,8 @@ public class ChatHistory(string path)
     public const int PageSize = 30;
 
     private readonly string databasePath = Path.GetFullPath(path);
+    private readonly string attachmentsPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
+        Path.GetFileNameWithoutExtension(path) + "-attachments");
     private readonly object schemaLock = new();
     private readonly object writeLock = new();
     private bool initialized;
@@ -17,74 +19,92 @@ public class ChatHistory(string path)
     public static string DefaultPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Cryptography.CourseWork", "history.db");
 
+    public TransferFile CreateAttachment() => new(attachmentsPath);
+
     public Task<List<(long Id, ChatMessage Message)>> ReadPageAsync(Guid userId, Guid roomId, long beforeId) =>
-        Task.Run(() => WithDatabase(database =>
+        Task.Run(() =>
         {
+            using SqliteConnection database = OpenDatabase();
             using SqliteCommand command = RoomCommand(database, userId, roomId, """
-                SELECT Id, Text, Outgoing, FileName, length(FileData), Preview
+                SELECT Id, Text, Outgoing, FileName, COALESCE(FileSize, length(FileData)), Preview, FilePath
                 FROM ChatMessages WHERE UserId = $user AND RoomId = $room AND Id < $before
                 ORDER BY Id DESC LIMIT $limit;
                 """);
             command.Parameters.AddWithValue("$before", beforeId);
             command.Parameters.AddWithValue("$limit", PageSize + 1);
+
             using SqliteDataReader reader = command.ExecuteReader();
             List<(long Id, ChatMessage Message)> page = [];
             while (reader.Read())
             {
                 long id = reader.GetInt64(0);
                 ChatAttachment? attachment = null;
-                if (!reader.IsDBNull(3))
+                if (!reader.IsDBNull(3) && !reader.IsDBNull(4))
                 {
-                    byte[]? preview = reader.IsDBNull(5) ? null : reader.GetFieldValue<byte[]>(5);
-                    attachment = ChatAttachment.FromHistory(reader.GetString(3), reader.GetInt32(4),
-                        ChatAttachment.ReadPreview(preview), token => ReadFileAsync(userId, roomId, id, token));
+                    string name = reader.GetString(3);
+                    long length = reader.GetInt64(4);
+                    byte[]? previewBytes = reader.IsDBNull(5) ? null : reader.GetFieldValue<byte[]>(5);
+                    BitmapSource? preview = ChatAttachment.ReadPreview(previewBytes);
+                    attachment = reader.IsDBNull(6)
+                        ? ChatAttachment.FromHistory(name, length, preview, (output, token) => CopyLegacyFileAsync(userId, roomId, id, output, token))
+                        : ChatAttachment.FromFile(name, length, AttachmentPath(reader.GetString(6)), preview);
                 }
                 page.Add((id, new ChatMessage(reader.GetString(1), reader.GetBoolean(2), attachment)));
             }
             return page;
-        }));
+        });
 
-    public Task<long?> AppendAsync(Guid userId, Guid roomId, Guid messageId, ChatMessage message)
+    public Task<long?> AppendAsync(Guid userId, Guid roomId, Guid messageId, ChatMessage message, TransferFile? file = null)
     {
+        if ((message.Attachment == null) != (file == null))
+            throw new ArgumentException("Для вложения нужен файл", nameof(file));
+
         lock (writeLock)
         {
             Task previous = writes;
             Task<long?> operation = Task.Run(async () =>
             {
                 await previous;
-                byte[]? data = message.Attachment == null ? null : await message.Attachment.LoadDataAsync(CancellationToken.None);
-                byte[]? preview = EncodePreview(message.Attachment?.Preview);
-                return WithDatabase<long?>(database =>
-                {
-                    using SqliteCommand command = RoomCommand(database, userId, roomId, """
-                        INSERT INTO ChatMessages (UserId, RoomId, MessageId, Outgoing, Text, FileName, FileData, Preview)
-                        VALUES ($user, $room, $message, $outgoing, $text, $name, $data, $preview)
-                        ON CONFLICT (UserId, RoomId, MessageId, Outgoing) DO NOTHING RETURNING Id;
-                        """);
-                    command.Parameters.AddWithValue("$message", messageId.ToString("N"));
-                    command.Parameters.AddWithValue("$outgoing", message.Outgoing);
-                    command.Parameters.AddWithValue("$text", message.Text);
-                    command.Parameters.AddWithValue("$name", (object?)message.Attachment?.Name ?? DBNull.Value);
-                    command.Parameters.Add("$data", SqliteType.Blob).Value = (object?)data ?? DBNull.Value;
-                    command.Parameters.Add("$preview", SqliteType.Blob).Value = (object?)preview ?? DBNull.Value;
-                    return command.ExecuteScalar() is long id ? id : null;
-                });
+                ChatAttachment? attachment = message.Attachment;
+                byte[]? preview = EncodePreview(attachment?.Preview);
+                using SqliteConnection database = OpenDatabase();
+                using SqliteCommand command = RoomCommand(database, userId, roomId, """
+                    INSERT INTO ChatMessages (UserId, RoomId, MessageId, Outgoing, Text, FileName, FileSize, FilePath, Preview)
+                    VALUES ($user, $room, $message, $outgoing, $text, $name, $size, $path, $preview)
+                    ON CONFLICT (UserId, RoomId, MessageId, Outgoing) DO NOTHING RETURNING Id;
+                    """);
+                command.Parameters.AddWithValue("$message", messageId.ToString("N"));
+                command.Parameters.AddWithValue("$outgoing", message.Outgoing);
+                command.Parameters.AddWithValue("$text", message.Text);
+                command.Parameters.AddWithValue("$name", (object?)attachment?.Name ?? DBNull.Value);
+                command.Parameters.AddWithValue("$size", (object?)attachment?.ByteCount ?? DBNull.Value);
+                command.Parameters.AddWithValue("$path", (object?)Path.GetFileName(file?.Path) ?? DBNull.Value);
+                command.Parameters.Add("$preview", SqliteType.Blob).Value = (object?)preview ?? DBNull.Value;
+                if (command.ExecuteScalar() is not long id)
+                    return (long?)null;
+
+                file?.Keep();
+                return id;
             });
             writes = ObserveWriteAsync(operation);
             return operation;
         }
     }
 
-    public Task<byte[]> ReadFileAsync(Guid userId, Guid roomId, long id, CancellationToken token) =>
-        Task.Run(() => WithDatabase(database =>
+    private Task CopyLegacyFileAsync(Guid userId, Guid roomId, long id, Stream output, CancellationToken token) =>
+        Task.Run(async () =>
         {
+            using SqliteConnection database = OpenDatabase();
             using SqliteCommand command = RoomCommand(database, userId, roomId, """
-                SELECT FileData FROM ChatMessages WHERE UserId = $user AND RoomId = $room AND Id = $id;
+                SELECT Id FROM ChatMessages WHERE UserId = $user AND RoomId = $room AND Id = $id AND FileData IS NOT NULL;
                 """);
             command.Parameters.AddWithValue("$id", id);
-            token.ThrowIfCancellationRequested();
-            return command.ExecuteScalar() as byte[] ?? throw new IOException("Файл отсутствует в истории");
-        }), token);
+            if (command.ExecuteScalar() is not long rowId)
+                throw new IOException("Файл отсутствует в истории");
+
+            using SqliteBlob input = new(database, "ChatMessages", "FileData", rowId, readOnly: true);
+            await input.CopyToAsync(output, 64 * 1024, token);
+        }, token);
 
     public Task FlushAsync()
     {
@@ -106,43 +126,86 @@ public class ChatHistory(string path)
         }
     }
 
-    private T WithDatabase<T>(Func<SqliteConnection, T> action)
+    private SqliteConnection OpenDatabase()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
-        using SqliteConnection database = new(new SqliteConnectionStringBuilder
+        SqliteConnection database = new(new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
             DefaultTimeout = 5
         }.ToString());
-        database.Open();
 
-        lock (schemaLock)
+        try
         {
-            if (!initialized)
+            database.Open();
+            lock (schemaLock)
             {
-                using SqliteCommand command = database.CreateCommand();
-                command.CommandText = """
-                    PRAGMA journal_mode = WAL;
-                    CREATE TABLE IF NOT EXISTS ChatMessages (
-                        Id INTEGER PRIMARY KEY,
-                        UserId TEXT NOT NULL,
-                        RoomId TEXT NOT NULL,
-                        MessageId TEXT NOT NULL,
-                        Outgoing INTEGER NOT NULL,
-                        Text TEXT NOT NULL,
-                        FileName TEXT,
-                        FileData BLOB,
-                        Preview BLOB,
-                        UNIQUE (UserId, RoomId, MessageId, Outgoing)
-                    );
-                    CREATE INDEX IF NOT EXISTS IX_ChatMessages_Room ON ChatMessages (UserId, RoomId, Id);
-                    """;
-                command.ExecuteNonQuery();
-                initialized = true;
+                if (!initialized)
+                {
+                    Initialize(database);
+                    initialized = true;
+                }
             }
+            return database;
         }
+        catch
+        {
+            database.Dispose();
+            throw;
+        }
+    }
 
-        return action(database);
+    private static void Initialize(SqliteConnection database)
+    {
+        using SqliteCommand command = database.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode = WAL;";
+        command.ExecuteNonQuery();
+        using SqliteTransaction transaction = database.BeginTransaction();
+        command.Transaction = transaction;
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS ChatMessages (
+                Id INTEGER PRIMARY KEY,
+                UserId TEXT NOT NULL,
+                RoomId TEXT NOT NULL,
+                MessageId TEXT NOT NULL,
+                Outgoing INTEGER NOT NULL,
+                Text TEXT NOT NULL,
+                FileName TEXT,
+                FileData BLOB,
+                Preview BLOB,
+                FileSize INTEGER,
+                FilePath TEXT,
+                UNIQUE (UserId, RoomId, MessageId, Outgoing)
+            );
+            CREATE INDEX IF NOT EXISTS IX_ChatMessages_Room ON ChatMessages (UserId, RoomId, Id);
+            """;
+        command.ExecuteNonQuery();
+
+        command.CommandText = "PRAGMA table_info(ChatMessages);";
+        HashSet<string> columns = [];
+        using (SqliteDataReader reader = command.ExecuteReader())
+            while (reader.Read())
+                columns.Add(reader.GetString(1));
+        if (!columns.Contains("FileSize"))
+        {
+            command.CommandText = "ALTER TABLE ChatMessages ADD COLUMN FileSize INTEGER;";
+            command.ExecuteNonQuery();
+        }
+        if (!columns.Contains("FilePath"))
+        {
+            command.CommandText = "ALTER TABLE ChatMessages ADD COLUMN FilePath TEXT;";
+            command.ExecuteNonQuery();
+        }
+        transaction.Commit();
+    }
+
+    private string AttachmentPath(string fileName)
+    {
+        if (Path.GetFileNameWithoutExtension(fileName).Length != 32 ||
+            !Guid.TryParseExact(Path.GetFileNameWithoutExtension(fileName), "N", out _) ||
+            !string.Equals(fileName, Path.GetFileName(fileName), StringComparison.Ordinal))
+            throw new IOException("Некорректный путь вложения");
+        return Path.Combine(attachmentsPath, fileName);
     }
 
     private static SqliteCommand RoomCommand(SqliteConnection database, Guid userId, Guid roomId, string sql)

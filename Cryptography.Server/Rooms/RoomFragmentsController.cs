@@ -13,13 +13,13 @@ namespace Cryptography.Server.Rooms;
 [Authorize]
 [RequestSizeLimit(96 * 1024)]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public class RoomFragmentsController(RoomKeyStore keys, CiphertextBroker broker, TimeProvider clock,
+public class RoomFragmentsController(RoomKeyStore keys, CiphertextBroker broker, FileTransferLimits limits, TimeProvider clock,
     ILogger<RoomFragmentsController> logger) : ControllerBase
 {
     [HttpPost]
     public async Task<IActionResult> Send(Guid roomId, Guid exchangeId, CiphertextFragment fragment, CancellationToken cancellationToken)
     {
-        if (fragment.MessageId == Guid.Empty || fragment.Index >= fragment.FragmentCount)
+        if (!limits.Allows(fragment))
             return BadRequest(new ProblemDetails { Status = 400, Title = "Некорректный идентификатор или номер фрагмента" });
 
         bool? isFirst = await FindSlotAsync(roomId, exchangeId, cancellationToken);
@@ -28,7 +28,11 @@ public class RoomFragmentsController(RoomKeyStore keys, CiphertextBroker broker,
 
         try
         {
-            await broker.PublishAsync(exchangeId, !isFirst.Value, fragment, cancellationToken);
+            if (!await broker.PublishAsync(exchangeId, !isFirst.Value, fragment, cancellationToken))
+            {
+                Response.Headers.RetryAfter = "1";
+                return StatusCode(StatusCodes.Status429TooManyRequests);
+            }
             return Accepted();
         }
         catch (Exception exception) when (exception is NatsException or TimeoutException)

@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private readonly ChatHistory history;
     private readonly CancellationTokenSource lifetime = new();
     private Task? logoutRequest;
+    private Task closingRooms = Task.CompletedTask;
     private bool registering;
     private bool canClose;
 
@@ -122,12 +123,13 @@ public partial class MainWindow : Window
         if (lifetime.IsCancellationRequested)
             return;
 
-        (Account.Content as ContactsView)?.StopRoomKeys();
+        StopRooms();
         Account.IsEnabled = false;
         bool revoked = true;
         try
         {
             logoutRequest = api.LogoutAsync(CancellationToken.None);
+            await closingRooms;
             await history.FlushAsync();
             await logoutRequest;
         }
@@ -149,7 +151,7 @@ public partial class MainWindow : Window
 
     private void ShowLogin(string? message)
     {
-        (Account.Content as ContactsView)?.StopRoomKeys();
+        StopRooms();
         Account.Visibility = Visibility.Collapsed;
         Account.Content = null;
         Width = 468;
@@ -178,7 +180,7 @@ public partial class MainWindow : Window
     protected override async void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (e.Cancel || canClose || Account.Content is not ContactsView contacts)
+        if (e.Cancel || canClose)
             return;
 
         e.Cancel = true;
@@ -186,11 +188,12 @@ public partial class MainWindow : Window
             return;
 
         lifetime.Cancel();
-        contacts.StopRoomKeys();
+        StopRooms();
         await Dispatcher.Yield(DispatcherPriority.Normal);
         if (canClose)
             return;
 
+        await closingRooms;
         await history.FlushAsync();
         if (canClose)
             return;
@@ -217,9 +220,18 @@ public partial class MainWindow : Window
     {
         canClose = true;
         lifetime.Cancel();
-        (Account.Content as ContactsView)?.StopRoomKeys();
+        StopRooms();
         api.Dispose();
         lifetime.Dispose();
         base.OnClosed(e);
+    }
+
+    private void StopRooms()
+    {
+        if (Account.Content is ContactsView contacts)
+        {
+            Task transfers = contacts.StopRoomKeys();
+            closingRooms = closingRooms.IsCompletedSuccessfully ? transfers : Task.WhenAll(closingRooms, transfers);
+        }
     }
 }

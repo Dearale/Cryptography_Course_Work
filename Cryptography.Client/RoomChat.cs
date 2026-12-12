@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -10,16 +11,19 @@ namespace Cryptography.Client;
 public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Guid userId)
 {
     private const int MaxPendingMessages = 4;
-    private const int MaxFragments = (RoomMessagePacket.MaxPacketBytes + CiphertextFragment.MaxBytes - 1) / CiphertextFragment.MaxBytes;
+    private const long IncomingTimeoutMs = 180_000;
 
-    private readonly Dictionary<Guid, IncomingMessage> incoming = [];
+    private readonly Dictionary<Guid, IncomingPacket> incoming = [];
     private readonly HashSet<Guid> received = [];
     private readonly List<long> displayedRows = [];
+
     private long beforeId = long.MaxValue;
     private bool historyLoaded;
     private bool historyReadFailed;
     private bool historyWriteFailed;
     private bool closed;
+    private Task transfers = Task.CompletedTask;
+
     private Guid exchangeId;
     private Connection? connection;
     private ChatWindow? window;
@@ -29,13 +33,29 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
     public ObservableCollection<ChatMessage> Messages { get; } = [];
     public bool IsConnected => connection != null;
     public bool IsReceiving => receivingId.HasValue;
+    public bool IsDecrypting => decrypting != null;
     public double? ReceiveProgress { get; private set; }
     public string? ReceiveStatus { get; private set; }
     public bool HasEarlierMessages { get; private set; }
     public bool LoadingHistory { get; private set; }
+    public string MaxFileSize
+    {
+        get
+        {
+            long bytes = api.TransferLimits.MaxFileBytes;
+            long mib = 1024 * 1024;
+            long gib = 1024 * mib;
+            if (bytes % gib == 0)
+                return $"{bytes / gib:N0} ГиБ";
+            if (bytes % mib == 0)
+                return $"{bytes / mib:N0} МиБ";
+            return $"{bytes:N0} байт";
+        }
+    }
     public string? HistoryError => historyReadFailed ? "Не удалось загрузить историю."
         : historyWriteFailed ? "Не удалось сохранить сообщение в истории." : null;
     public event EventHandler? StateChanged;
+
 
     public void Connect(Guid id, byte[] key)
     {
@@ -46,14 +66,13 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
         if (exchangeId != id)
         {
             exchangeId = id;
-            incoming.Clear();
             received.Clear();
         }
 
         Connection current = new(id, key);
         connection = current;
         StateChanged?.Invoke(this, EventArgs.Empty);
-        _ = ReceiveAsync(current);
+        Track(ReceiveAsync(current));
     }
 
     public void Pause()
@@ -64,6 +83,8 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
         connection = null;
         current.Lifetime.Cancel();
         current.Lifetime.Dispose();
+        foreach (Guid id in incoming.Keys.ToArray())
+            RemoveIncoming(id);
         decrypting = null;
         receivingId = null;
         ReceiveProgress = null;
@@ -89,11 +110,15 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
         closed = true;
         Pause();
         window?.Close();
-        incoming.Clear();
         received.Clear();
         displayedRows.Clear();
         Messages.Clear();
     }
+
+    public Task WaitForTransfersAsync() => transfers;
+
+    private void Track(Task operation) =>
+        transfers = transfers.IsCompletedSuccessfully ? operation : Task.WhenAll(transfers, operation);
 
     public async Task LoadHistoryAsync(bool earlier = false)
     {
@@ -129,20 +154,14 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
         }
     }
 
-    private async Task RememberAsync(Guid messageId, ChatMessage message)
+    private async Task RememberAsync(Guid messageId, ChatMessage message, TransferFile? file = null)
     {
         try
         {
-            long? id = await history.AppendAsync(userId, room.Id, messageId, message);
+            long? id = await history.AppendAsync(userId, room.Id, messageId, message, file);
             if (closed || id is not long rowId)
                 return;
 
-            if (message.Attachment is ChatAttachment file)
-                message = message with
-                {
-                    Attachment = ChatAttachment.FromHistory(file.Name, file.ByteCount, file.Preview,
-                        token => history.ReadFileAsync(userId, room.Id, rowId, token))
-                };
             DisplayStoredMessage(rowId, message);
         }
         catch (Exception exception) when (ChatHistory.IsStorageError(exception))
@@ -150,7 +169,7 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
             if (closed)
                 return;
 
-            Messages.Add(message);
+            Messages.Add(message.Attachment == null ? message : new ChatMessage(message.Attachment.Name, message.Outgoing));
             historyWriteFailed = true;
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -168,61 +187,102 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
     }
 
     public Task SendAsync(string text, IProgress<double> progress, CancellationToken token) =>
-        SendAsync(text, null, progress, token);
+        StartSendAsync(text, null, progress, token, null);
 
-    public Task SendFileAsync(string path, IProgress<double> progress, CancellationToken token) =>
-        SendAsync(string.Empty, path, progress, token);
+    public Task SendFileAsync(string path, IProgress<double> progress, CancellationToken token, IProgress<double>? encryptionProgress = null) =>
+        StartSendAsync(string.Empty, path, progress, token, encryptionProgress);
 
-    private async Task SendAsync(string text, string? path, IProgress<double> progress, CancellationToken cancellationToken)
+    private Task StartSendAsync(string text, string? path, IProgress<double> progress, CancellationToken token,
+        IProgress<double>? encryptionProgress)
+    {
+        Task send = SendAsync(text, path, progress, token, encryptionProgress);
+        Track(ObserveSendAsync(send));
+        return send;
+    }
+
+    private static async Task ObserveSendAsync(Task operation)
+    {
+        try
+        {
+            await operation;
+        }
+        catch (Exception exception) when (RequestErrors.IsExpected(exception) || ChatHistory.IsStorageError(exception) ||
+            exception is CryptographicException or ArgumentException or InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task SendAsync(string text, string? path, IProgress<double> progress, CancellationToken cancellationToken,
+        IProgress<double>? encryptionProgress)
     {
         Connection current = connection ?? throw new InvalidOperationException("Ключ комнаты недоступен");
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(current.Token, cancellationToken);
         CancellationToken token = linked.Token;
         Guid messageId = Guid.NewGuid();
 
-        ChatAttachment? file = path == null ? null : await ChatAttachment.ReadAsync(path, token);
-        if (file != null)
-            file = await file.WithPreviewAsync(token);
-
-        token.ThrowIfCancellationRequested();
-        byte[] packet = file == null
-            ? await RoomMessagePacket.EncryptAsync(text, messageId, room.Settings, current.Key, token)
-            : await RoomMessagePacket.EncryptAsync(file, messageId, room.Settings, current.Key, token);
-        progress.Report(0);
-        int count = (packet.Length + CiphertextFragment.MaxBytes - 1) / CiphertextFragment.MaxBytes;
-
-        for (int i = 0; i < count; i++)
+        if (path == null)
         {
-            token.ThrowIfCancellationRequested();
-            int offset = i * CiphertextFragment.MaxBytes;
+            byte[] data = await RoomMessagePacket.EncryptAsync(text, messageId, room.Settings, current.Key, token);
+            using MemoryStream packet = new(data, writable: false);
+            await SendPacketAsync(packet, messageId, current, progress, token);
+            await RememberAsync(messageId, new ChatMessage(text, Outgoing: true));
+            return;
+        }
+
+        using TransferFile original = history.CreateAttachment();
+        long length;
+        await using (FileStream input = ChatAttachment.OpenRead(path))
+        {
+            length = input.Length;
+            if (length > api.TransferLimits.MaxFileBytes)
+                throw new ArgumentException("Недопустимый размер файла", nameof(path));
+
+            await using FileStream snapshot = original.Open(FileAccess.Write);
+            await input.CopyToAsync(snapshot, 64 * 1024, token);
+        }
+
+        string name = Path.GetFileName(path);
+        ChatAttachment file = ChatAttachment.FromFile(name, length, original.Path,
+            await ChatAttachment.CreatePreviewAsync(original.Path, token));
+
+        await using (FileStream packet = TransferFile.OpenTemporary())
+        {
+            await using (FileStream snapshot = original.Open(FileAccess.Read))
+                await RoomMessagePacket.EncryptFileAsync(snapshot, packet, name, messageId, room.Settings, current.Key,
+                    api.TransferLimits, token, encryptionProgress);
+
+            packet.Position = 0;
+            await SendPacketAsync(packet, messageId, current, progress, token);
+        }
+
+        await RememberAsync(messageId, new ChatMessage(string.Empty, Outgoing: true, file), original);
+    }
+
+    private async Task SendPacketAsync(Stream packet, Guid messageId, Connection current, IProgress<double> progress, CancellationToken token)
+    {
+        progress.Report(0);
+        long count = FileTransferLimits.FragmentCount(packet.Length);
+        byte[] buf = new byte[CiphertextFragment.MaxBytes];
+
+        for (long i = 0; i < count; i++)
+        {
+            int size = (int)Math.Min(CiphertextFragment.MaxBytes, packet.Length - packet.Position);
+            byte[] bytes = size == buf.Length ? buf : new byte[size];
+            await packet.ReadExactlyAsync(bytes, token);
             CiphertextFragment fragment = new()
             {
                 MessageId = messageId,
                 Index = i,
                 FragmentCount = count,
-                Ciphertext = packet.AsSpan(offset, Math.Min(CiphertextFragment.MaxBytes, packet.Length - offset)).ToArray()
+                Ciphertext = bytes
             };
 
-            try
-            {
-                await api.SendFragmentAsync(room.Id, current.Id, fragment, token);
-            }
-            catch (Exception exception) when (!token.IsCancellationRequested && IsTemporarySendError(exception))
-            {
-                await Task.Delay(250, token);
-                await api.SendFragmentAsync(room.Id, current.Id, fragment, token);
-            }
-
+            await api.SendFragmentAsync(room.Id, current.Id, fragment, token);
             progress.Report((double)(i + 1) / count);
         }
 
         token.ThrowIfCancellationRequested();
-        await RememberAsync(messageId, new ChatMessage(text, Outgoing: true, file));
     }
-
-    private static bool IsTemporarySendError(Exception exception) =>
-        exception is OperationCanceledException or HttpRequestException
-        { StatusCode: null or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout or HttpStatusCode.RequestTimeout };
 
     private async Task ReceiveAsync(Connection current)
     {
@@ -237,21 +297,16 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
                     token.ThrowIfCancellationRequested();
 
                     SetReceiveStatus(null);
+                    bool expired = ExpireIncoming();
                     if (fragment == null)
                     {
-                        if (receivingId is Guid id && incoming.TryGetValue(id, out IncomingMessage? message) &&
-                            Environment.TickCount64 - message.LastFragmentAt >= 30_000)
-                        {
-                            CancelReceive();
+                        if (expired)
                             SetReceiveStatus("Приём сообщения прервался.");
-                        }
                         await Task.Delay(150, token);
                         continue;
                     }
 
-                    byte[]? packet = AddFragment(fragment);
-                    if (packet != null)
-                        await FinishReceiveAsync(fragment.MessageId, packet, current, token);
+                    await AddFragmentAsync(fragment, current, token);
                 }
                 catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound)
                 {
@@ -260,14 +315,21 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
 
                     return;
                 }
-                catch (Exception exception) when (exception is ArgumentException or CryptographicException)
+                catch (Exception exception) when (exception is ArgumentException or CryptographicException or EndOfStreamException)
                 {
                     token.ThrowIfCancellationRequested();
                     SetReceiveStatus("Получено повреждённое сообщение.");
                 }
+                catch (Exception exception) when (ChatHistory.IsStorageError(exception))
+                {
+                    token.ThrowIfCancellationRequested();
+                    SetReceiveStatus("Не удалось сохранить полученный файл.");
+                    await Task.Delay(1000, token);
+                }
                 catch (Exception exception) when (RequestErrors.IsExpected(exception))
                 {
                     token.ThrowIfCancellationRequested();
+                    ExpireIncoming();
                     SetReceiveStatus("Не удалось получить сообщения. Повторяем…");
                     await Task.Delay(1000, token);
                 }
@@ -283,32 +345,44 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
         if (receivingId is not Guid id)
             return;
 
-        incoming.Remove(id);
-        received.Add(id);
         decrypting?.Cancel();
-        SetReceiveProgress(null, null);
+        RemoveIncoming(id);
     }
 
-    private async Task FinishReceiveAsync(Guid id, byte[] packet, Connection current, CancellationToken token)
+    private async Task FinishReceiveAsync(Guid id, IncomingPacket packet, Connection current, CancellationToken token)
     {
         using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         decrypting = operation;
         SetReceiveProgress(id, null);
+        Progress<double> progress = new(value =>
+        {
+            if (ReferenceEquals(decrypting, operation) && !operation.IsCancellationRequested)
+                SetReceiveProgress(id, value);
+        });
+        TransferFile? original = null;
         try
         {
-            ChatMessage message = await RoomMessagePacket.DecryptAsync(packet, id, room.Settings, current.Key, operation.Token);
-            if (message.Attachment is ChatAttachment file)
-                message = message with { Attachment = await file.WithPreviewAsync(operation.Token) };
+            await using FileStream input = packet.OpenRead();
+            (string text, string? name, long len) = await RoomMessagePacket.DecryptAsync(input, id, room.Settings,
+                current.Key, api.TransferLimits, () =>
+                {
+                    original = history.CreateAttachment();
+                    return original.Open(FileAccess.Write);
+                }, operation.Token, progress);
+
+            ChatAttachment? file = original == null ? null : ChatAttachment.FromFile(name!, len, original.Path,
+                await ChatAttachment.CreatePreviewAsync(original.Path, operation.Token));
 
             operation.Token.ThrowIfCancellationRequested();
             received.Add(id);
-            await RememberAsync(id, message);
+            await RememberAsync(id, new ChatMessage(text, Outgoing: false, file), original);
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested && !token.IsCancellationRequested)
         {
         }
         finally
         {
+            original?.Dispose();
             if (ReferenceEquals(decrypting, operation))
             {
                 decrypting = null;
@@ -336,63 +410,66 @@ public class RoomChat(ApiClient api, RoomResponse room, ChatHistory history, Gui
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private byte[]? AddFragment(CiphertextFragment fragment)
+    private async Task AddFragmentAsync(CiphertextFragment fragment, Connection current, CancellationToken token)
     {
-        if (fragment.MessageId == Guid.Empty || fragment.FragmentCount is < 1 or > MaxFragments ||
-            fragment.Index < 0 || fragment.Index >= fragment.FragmentCount ||
-            fragment.Ciphertext is not { Length: > 0 and <= CiphertextFragment.MaxBytes } ||
-            (fragment.Index < fragment.FragmentCount - 1 && fragment.Ciphertext.Length != CiphertextFragment.MaxBytes))
-            throw new CryptographicException("Недопустимый фрагмент сообщения");
+        Guid id = fragment.MessageId;
+        if (received.Contains(id))
+            return;
 
-        if (received.Contains(fragment.MessageId))
-            return null;
-
-        if (!incoming.TryGetValue(fragment.MessageId, out IncomingMessage? message))
+        try
         {
-            if (incoming.Count == MaxPendingMessages)
-                incoming.Remove(incoming.Keys.First());
+            if (!api.TransferLimits.Allows(fragment))
+                throw new CryptographicException("Недопустимый фрагмент сообщения");
 
-            message = new IncomingMessage(fragment.FragmentCount);
-            incoming.Add(fragment.MessageId, message);
+            if (!incoming.TryGetValue(id, out IncomingPacket? packet))
+            {
+                if (incoming.Count == MaxPendingMessages)
+                    RemoveIncoming(incoming.MinBy(entry => entry.Value.LastFragmentAt).Key);
+
+                packet = new IncomingPacket(fragment.FragmentCount);
+                incoming.Add(id, packet);
+            }
+
+            await packet.AddAsync(fragment, token);
+            token.ThrowIfCancellationRequested();
+            if (received.Contains(id))
+                return;
+
+            if (packet.ReceivedCount < packet.Count)
+            {
+                SetReceiveProgress(id, (double)packet.ReceivedCount / packet.Count);
+                return;
+            }
+
+            incoming.Remove(id);
+            using (packet)
+                await FinishReceiveAsync(id, packet, current, token);
         }
-
-        if (message.Parts.Length != fragment.FragmentCount)
-            throw new CryptographicException("Разное число фрагментов одного сообщения");
-
-        if (message.Parts[fragment.Index] != null)
-            return null;
-
-        message.Parts[fragment.Index] = fragment.Ciphertext;
-        message.LastFragmentAt = Environment.TickCount64;
-        if (++message.ReceivedCount != message.Parts.Length)
+        catch
         {
-            SetReceiveProgress(fragment.MessageId, (double)message.ReceivedCount / message.Parts.Length);
-            return null;
+            if (!token.IsCancellationRequested)
+                RemoveIncoming(id);
+            throw;
         }
-
-        incoming.Remove(fragment.MessageId);
-        int len = message.Parts.Sum(part => part.Length);
-        if (len > RoomMessagePacket.MaxPacketBytes)
-        {
-            SetReceiveProgress(null, null);
-            throw new CryptographicException("Слишком большое сообщение");
-        }
-
-        byte[] packet = new byte[len];
-        int offset = 0;
-        foreach (byte[] part in message.Parts)
-        {
-            part.CopyTo(packet, offset);
-            offset += part.Length;
-        }
-        return packet;
     }
 
-    private class IncomingMessage(int count)
+    private void RemoveIncoming(Guid id)
     {
-        public byte[][] Parts { get; } = new byte[count][];
-        public int ReceivedCount { get; set; }
-        public long LastFragmentAt { get; set; }
+        if (incoming.Remove(id, out IncomingPacket? packet))
+            packet.Dispose();
+        received.Add(id);
+        if (receivingId == id)
+            SetReceiveProgress(null, null);
+    }
+
+    private bool ExpireIncoming()
+    {
+        long now = Environment.TickCount64;
+        Guid[] expired = incoming.Where(entry => now - entry.Value.LastFragmentAt >= IncomingTimeoutMs)
+            .Select(entry => entry.Key).ToArray();
+        foreach (Guid id in expired)
+            RemoveIncoming(id);
+        return expired.Length != 0;
     }
 
     private class Connection(Guid id, byte[] key)

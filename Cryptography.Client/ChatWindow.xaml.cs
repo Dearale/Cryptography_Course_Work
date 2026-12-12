@@ -64,15 +64,19 @@ public partial class ChatWindow : Window
     {
         bool busy = sending != null;
         ConnectionText.Text = chat.ReceiveStatus ?? (chat.IsReceiving
-            ? chat.ReceiveProgress.HasValue ? "Получаем сообщение…" : "Расшифровываем…"
+            ? chat.IsDecrypting ? "Расшифровываем…" : "Получаем сообщение…"
             : chat.IsConnected ? "Ключ согласован" : "Ожидание соединения");
+
         ReceiveProgress.Value = chat.ReceiveProgress ?? 0;
         ReceiveProgress.IsIndeterminate = chat.IsReceiving && !chat.ReceiveProgress.HasValue;
         ReceiveProgress.Visibility = CancelReceiveButton.Visibility = chat.IsReceiving ? Visibility.Visible : Visibility.Hidden;
+
         HistoryStatus.Text = chat.HistoryError ?? string.Empty;
         HistoryStatus.Visibility = chat.HistoryError == null ? Visibility.Collapsed : Visibility.Visible;
+
         EarlierButton.Visibility = chat.HasEarlierMessages ? Visibility.Visible : Visibility.Collapsed;
         EarlierButton.IsEnabled = !chat.LoadingHistory;
+
         Draft.IsReadOnly = busy;
         SendButton.IsEnabled = chat.IsConnected && !busy && !string.IsNullOrWhiteSpace(Draft.Text);
         AttachButton.IsEnabled = chat.IsConnected && !busy;
@@ -95,7 +99,7 @@ public partial class ChatWindow : Window
     {
         OpenFileDialog picker = new()
         {
-            Title = $"Выберите файл до {RoomMessagePacket.MaxFileBytes / (1024 * 1024)} МиБ",
+            Title = $"Выберите файл до {chat.MaxFileSize}",
             CheckFileExists = true
         };
         if (picker.ShowDialog(this) == true)
@@ -121,14 +125,17 @@ public partial class ChatWindow : Window
         SendProgress.Value = 0;
         SendProgress.IsIndeterminate = true;
         SendProgress.Visibility = Visibility.Visible;
-        Progress<double> progress = new(value =>
+        void Report(double value, string status)
         {
             if (sending != operation)
                 return;
             SendProgress.IsIndeterminate = false;
             SendProgress.Value = value;
-            SetSendStatus("Отправляем…", Brushes.DimGray);
-        });
+            SetSendStatus(status, Brushes.DimGray);
+        }
+
+        Progress<double> progress = new(value => Report(value, "Отправляем…"));
+        Progress<double> encryption = new(value => Report(value, "Шифруем файл…"));
 
         try
         {
@@ -138,7 +145,7 @@ public partial class ChatWindow : Window
                 Draft.Clear();
             }
             else
-                await chat.SendFileAsync(path, progress, operation.Token);
+                await chat.SendFileAsync(path, progress, operation.Token, encryption);
 
             SetSendStatus("Отправлено.", Brushes.DarkGreen);
         }
@@ -148,11 +155,11 @@ public partial class ChatWindow : Window
         }
         catch (ArgumentException exception) when (path != null && exception.ParamName == "path")
         {
-            SetSendStatus($"Максимальный размер файла — {RoomMessagePacket.MaxFileBytes / (1024 * 1024)} МиБ.", Brushes.Firebrick);
+            SetSendStatus($"Максимальный размер файла — {chat.MaxFileSize}.", Brushes.Firebrick);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            SetSendStatus("Не удалось прочитать файл.", Brushes.Firebrick);
+            SetSendStatus("Не удалось прочитать или записать файл.", Brushes.Firebrick);
         }
         catch (Exception exception) when (RequestErrors.IsExpected(exception) || exception is CryptographicException or ArgumentException)
         {
@@ -184,7 +191,7 @@ public partial class ChatWindow : Window
             await attachment.SaveAsync(picker.FileName, CancellationToken.None);
             SetSendStatus("Файл сохранён.", Brushes.DarkGreen);
         }
-        catch (Exception exception) when (ChatHistory.IsStorageError(exception) || exception is ArgumentException)
+        catch (Exception exception) when (ChatHistory.IsStorageError(exception))
         {
             SetSendStatus("Не удалось сохранить файл.", Brushes.Firebrick);
         }

@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Windows;
+using Cryptography.Contracts;
 
 namespace Cryptography.Client;
 
@@ -19,12 +20,24 @@ public partial class App : Application
             return;
         }
 
+        FileTransferLimits limits;
+        try
+        {
+            limits = FileTransferLimits.FromEnvironment();
+        }
+        catch (InvalidOperationException exception)
+        {
+            MessageBox.Show(exception.Message, "Секретный чат", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
+
         HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
         {
             BaseAddress = new Uri(uri.AbsoluteUri.TrimEnd('/') + "/"),
             Timeout = TimeSpan.FromSeconds(10)
         };
-        MainWindow = new MainWindow(new ApiClient(http));
+        MainWindow = new MainWindow(new ApiClient(http, limits));
         MainWindow.Show();
     }
 }

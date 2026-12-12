@@ -84,20 +84,34 @@ public class SymmetricCipherContext
         ValidatePaths(inputPath, outputPath);
         await using FileStream input = OpenInputFile(inputPath);
         await using FileStream output = OpenOutputFile(outputPath);
+        await EncryptAsync(input, output, default, cancellationToken, progress);
+    }
 
+    public async Task EncryptAsync(Stream input, Stream output, ReadOnlyMemory<byte> prefix,
+        CancellationToken cancellationToken = default, IProgress<double>? progress = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] buffer = new byte[GetAlignedFileBufferSize()];
         OperationState state = new(iv, cipher.BlockSize, cancellationToken);
+        long len = progress == null ? 0 : input.Length - input.Position;
+        long processed = 0;
 
         while (true)
         {
-            int bytesRead = await input.ReadAtLeastAsync(buffer, buffer.Length, false, cancellationToken);
+            int prefixLength = Math.Min(prefix.Length, buffer.Length);
+            prefix[..prefixLength].CopyTo(buffer);
+            prefix = prefix[prefixLength..];
+            int bytesRead = await input.ReadAtLeastAsync(buffer.AsMemory(prefixLength), buffer.Length - prefixLength,
+                false, cancellationToken).ConfigureAwait(false);
+            processed += bytesRead;
+            bytesRead += prefixLength;
             bool isFinal = bytesRead < buffer.Length;
 
             byte[] data = isFinal ? ApplyPadding(buffer[..bytesRead]) : buffer;
-            byte[] encrypted = await Task.Run(() => TransformBlocks(data, false, state), cancellationToken);
+            byte[] encrypted = await Task.Run(() => TransformBlocks(data, false, state), cancellationToken).ConfigureAwait(false);
 
-            await output.WriteAsync(encrypted, cancellationToken);
-            progress?.Report(input.Length == 0 ? 1 : (double)input.Position / input.Length);
+            await output.WriteAsync(encrypted, cancellationToken).ConfigureAwait(false);
+            progress?.Report(len == 0 ? 1 : (double)processed / len);
             if (isFinal)
                 break;
         }
@@ -111,29 +125,40 @@ public class SymmetricCipherContext
         await using FileStream input = OpenInputFile(inputPath);
         ValidateCiphertext(input.Length, originalLength);
         await using FileStream output = OpenOutputFile(outputPath);
+        await DecryptAsync(input, output, input.Length, originalLength, cancellationToken, progress);
+    }
 
+    public async Task DecryptAsync(Stream input, Stream output, long ciphertextLength, long? originalLength = null,
+        CancellationToken cancellationToken = default, IProgress<double>? progress = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentOutOfRangeException.ThrowIfNegative(ciphertextLength);
+        ValidateCiphertext(ciphertextLength, originalLength);
         byte[] buffer = new byte[GetAlignedFileBufferSize()];
         OperationState state = new(iv, cipher.BlockSize, cancellationToken);
+        long remaining = ciphertextLength;
+        long written = 0;
 
-        while (true)
+        while (remaining != 0)
         {
-            int bytesRead = await input.ReadAtLeastAsync(buffer, buffer.Length, false, cancellationToken);
-            if (bytesRead == 0)
-                break;
+            int bytesRead = (int)Math.Min(remaining, buffer.Length);
+            await input.ReadExactlyAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
+            remaining -= bytesRead;
 
             byte[] data = bytesRead == buffer.Length ? buffer : buffer[..bytesRead];
-            byte[] decrypted = await Task.Run(() => TransformBlocks(data, true, state), cancellationToken);
+            byte[] decrypted = await Task.Run(() => TransformBlocks(data, true, state), cancellationToken).ConfigureAwait(false);
 
-            if (input.Position == input.Length)
+            if (remaining == 0)
             {
-                int? tailLength = originalLength == null ? null : (int)(originalLength - output.Position);
+                int? tailLength = originalLength == null ? null : checked((int)(originalLength.Value - written));
                 decrypted = RemovePadding(decrypted, tailLength);
             }
 
-            await output.WriteAsync(decrypted, cancellationToken);
-            progress?.Report((double)input.Position / input.Length);
+            await output.WriteAsync(decrypted, cancellationToken).ConfigureAwait(false);
+            written += decrypted.Length;
+            progress?.Report((double)(ciphertextLength - remaining) / ciphertextLength);
         }
-        if (input.Length == 0)
+        if (ciphertextLength == 0)
             progress?.Report(1);
     }
 

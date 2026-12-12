@@ -7,9 +7,10 @@ using Cryptography.Contracts;
 
 namespace Cryptography.Client;
 
-public class ApiClient(HttpClient http) : IDisposable
+public class ApiClient(HttpClient http, FileTransferLimits? limits = null) : IDisposable
 {
     private LoginResponse? session;
+    public FileTransferLimits TransferLimits { get; } = limits ?? new FileTransferLimits();
 
     public async Task RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
@@ -101,8 +102,37 @@ public class ApiClient(HttpClient http) : IDisposable
         ChangeAsync(HttpMethod.Put, $"api/rooms/{roomId}/key-exchange/{exchangeId}", cancellationToken,
             new PublishRoomKeyRequest { PublicKey = publicKey });
 
-    public Task SendFragmentAsync(Guid roomId, Guid exchangeId, CiphertextFragment fragment, CancellationToken cancellationToken) =>
-        ChangeAsync(HttpMethod.Post, $"api/rooms/{roomId}/key-exchange/{exchangeId}/fragments", cancellationToken, fragment);
+    public async Task SendFragmentAsync(Guid roomId, Guid exchangeId, CiphertextFragment fragment, CancellationToken cancellationToken)
+    {
+        string path = $"api/rooms/{roomId}/key-exchange/{exchangeId}/fragments";
+        long started = Environment.TickCount64;
+        bool retried = false;
+        while (true)
+        {
+            try
+            {
+                using HttpResponseMessage response = await SendAsync(HttpMethod.Post, path, RequireSession(), cancellationToken,
+                    JsonContent.Create(fragment));
+                if (response.StatusCode != HttpStatusCode.TooManyRequests || Environment.TickCount64 - started >= 120_000)
+                {
+                    response.EnsureSuccessStatusCode();
+                    return;
+                }
+            }
+            catch (Exception exception) when (!retried && !cancellationToken.IsCancellationRequested && IsTemporarySendError(exception))
+            {
+                retried = true;
+                await Task.Delay(250, cancellationToken);
+                continue;
+            }
+
+            await Task.Delay(1000, cancellationToken);
+        }
+    }
+
+    private static bool IsTemporarySendError(Exception exception) =>
+        exception is OperationCanceledException or HttpRequestException
+        { StatusCode: null or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout or HttpStatusCode.RequestTimeout };
 
     public async Task<CiphertextFragment?> ReceiveFragmentAsync(Guid roomId, Guid exchangeId, CancellationToken cancellationToken)
     {

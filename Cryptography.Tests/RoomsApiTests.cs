@@ -285,7 +285,7 @@ public class RoomsApiTests : ServerApiTests
         string fragments = exchange + "/fragments";
         LoginResponse secondAliceSession = await Login();
         await JoinRoom(room.Id, secondAliceSession);
-        CiphertextFragment fragment = Fragment(Guid.NewGuid(), 0, [1, 2, 3]);
+        CiphertextFragment fragment = Fragment(Guid.NewGuid(), 0, [1, 2, 3], 1);
 
         await ExpectStatus(HttpMethod.Post, fragments, null, HttpStatusCode.Unauthorized, JsonContent.Create(fragment));
         await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.NotFound, JsonContent.Create(fragment));
@@ -297,6 +297,8 @@ public class RoomsApiTests : ServerApiTests
         await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.BadRequest, JsonContent.Create(Fragment(Guid.NewGuid(), 2, [1])));
         await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.BadRequest,
             JsonContent.Create(Fragment(Guid.NewGuid(), 0, new byte[CiphertextFragment.MaxBytes + 1])));
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.BadRequest,
+            JsonContent.Create(Fragment(Guid.NewGuid(), 0, new byte[CiphertextFragment.MaxBytes], int.MaxValue)));
     }
 
     [Test]
@@ -337,6 +339,40 @@ public class RoomsApiTests : ServerApiTests
 
     [Test]
     [Category("Broker")]
+    public async Task FullBrokerQueueReportsBackpressureAndAcceptsAfterDelivery()
+    {
+        RequireBroker();
+        (RoomResponse room, LoginResponse alice, LoginResponse bob, Guid exchangeId) = await CreateFragmentExchange();
+        string exchange = $"api/rooms/{room.Id}/key-exchange/{exchangeId}";
+        string fragments = exchange + "/fragments";
+        await PublishExchangeKeys(exchange, alice, bob);
+
+        Guid messageId = Guid.NewGuid();
+        byte[] payload = new byte[CiphertextFragment.MaxBytes];
+        CiphertextFragment first = Fragment(messageId, 0, payload, 16385);
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.Accepted, JsonContent.Create(first));
+        for (int i = 1; i < 128; i++)
+            await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.Accepted,
+                JsonContent.Create(Fragment(messageId, i, payload, 16385)));
+
+        CiphertextFragment pending = Fragment(messageId, 16384, [2], 16385);
+        using (HttpResponseMessage response = await SendAsync(HttpMethod.Post, fragments, alice, JsonContent.Create(pending)))
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.TooManyRequests));
+            Assert.That(response.Headers.RetryAfter?.Delta, Is.EqualTo(TimeSpan.FromSeconds(1)));
+        }
+        await AssertFragment(fragments + "/receive", bob, first);
+        await ExpectStatus(HttpMethod.Post, fragments, alice, HttpStatusCode.Accepted, JsonContent.Create(pending));
+        for (int i = 1; i < 128; i++)
+        {
+            using HttpResponseMessage response = await SendAsync(HttpMethod.Post, fragments + "/receive", bob);
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        }
+        await AssertFragment(fragments + "/receive", bob, pending);
+    }
+
+    [Test]
+    [Category("Broker")]
     public async Task FragmentsFromEndedExchangeCannotReachNewExchange()
     {
         RequireBroker();
@@ -344,7 +380,7 @@ public class RoomsApiTests : ServerApiTests
         string path = $"api/rooms/{room.Id}/key-exchange";
         string oldExchange = $"{path}/{exchangeId}";
         await PublishExchangeKeys(oldExchange, alice, bob);
-        CiphertextFragment fragment = Fragment(Guid.NewGuid(), 0, [1, 2, 3]);
+        CiphertextFragment fragment = Fragment(Guid.NewGuid(), 0, [1, 2, 3], 1);
         await ExpectStatus(HttpMethod.Post, oldExchange + "/fragments", alice, HttpStatusCode.Accepted, JsonContent.Create(fragment));
         await ExpectStatus(HttpMethod.Delete, $"api/rooms/{room.Id}/connection", bob, HttpStatusCode.NoContent);
         await JoinRoom(room.Id, bob);
@@ -390,8 +426,8 @@ public class RoomsApiTests : ServerApiTests
         Assert.That(fragment.Ciphertext, Is.EqualTo(expected.Ciphertext));
     }
 
-    private static CiphertextFragment Fragment(Guid messageId, int index, byte[] ciphertext) =>
-        new() { MessageId = messageId, Index = index, FragmentCount = 2, Ciphertext = ciphertext };
+    private static CiphertextFragment Fragment(Guid messageId, int index, byte[] ciphertext, int count = 2) =>
+        new() { MessageId = messageId, Index = index, FragmentCount = count, Ciphertext = ciphertext };
 
     private static void RequireBroker()
     {

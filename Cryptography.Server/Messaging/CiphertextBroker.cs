@@ -24,7 +24,7 @@ public class CiphertextBroker : IAsyncDisposable
         jetStream = new NatsJSContext(connection);
     }
 
-    public async Task PublishAsync(Guid exchangeId, bool toFirst, CiphertextFragment fragment, CancellationToken cancellationToken)
+    public async Task<bool> PublishAsync(Guid exchangeId, bool toFirst, CiphertextFragment fragment, CancellationToken cancellationToken)
     {
         await EnsureStreamAsync(cancellationToken);
         string subject = Subject(exchangeId, toFirst);
@@ -33,8 +33,12 @@ public class CiphertextBroker : IAsyncDisposable
         PubAckResponse ack = await jetStream.PublishAsync(subject, body, NatsRawSerializer<byte[]>.Default, opts: options,
             cancellationToken: cancellationToken);
 
+        if (ack.Error is { ErrCode: 10077, Description: "maximum messages per subject exceeded" or "maximum bytes exceeded" })
+            return false;
+
         if (!ack.Duplicate || ack.Error != null)
             ack.EnsureSuccess();
+        return true;
     }
 
     public async Task<bool> DeliverAsync(Guid exchangeId, bool toFirst, Func<byte[], Task> deliver, CancellationToken cancellationToken)

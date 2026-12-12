@@ -13,20 +13,29 @@ public partial class ContactsView
     private readonly DispatcherTimer roomKeyTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Dictionary<Guid, RoomExchange> roomKeys = [];
     private CancellationTokenSource? roomKeyPoll;
+    private Task closingRooms = Task.CompletedTask;
 
-    public void StopRoomKeys()
+    public Task StopRoomKeys()
     {
         roomKeyTimer.Stop();
         roomKeyPoll?.Cancel();
         foreach (RoomExchange exchange in roomKeys.Values)
-            exchange.Close();
+            CloseRoom(exchange);
         roomKeys.Clear();
+        return closingRooms;
     }
 
     private void ForgetRoomKey(Guid roomId)
     {
         if (roomKeys.Remove(roomId, out RoomExchange? exchange))
-            exchange.Close();
+            CloseRoom(exchange);
+    }
+
+    private void CloseRoom(RoomExchange exchange)
+    {
+        exchange.Close();
+        Task transfers = exchange.Chat.WaitForTransfersAsync();
+        closingRooms = closingRooms.IsCompletedSuccessfully ? transfers : Task.WhenAll(closingRooms, transfers);
     }
 
     private string? RoomKeyStatus(RoomResponse room)

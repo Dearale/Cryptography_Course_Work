@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Threading.RateLimiting;
+using Cryptography.Contracts;
 using Cryptography.Server.Authentication;
 using Cryptography.Server.Data;
 using Cryptography.Server.Messaging;
@@ -30,6 +31,7 @@ public class Program
         Validator.ValidateObject(options, new ValidationContext(options), true);
 
         builder.Services.AddSingleton(options);
+        builder.Services.TryAddSingleton(FileTransferLimits.FromEnvironment());
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<UserStore>();
         builder.Services.AddSingleton<ContactStore>();
